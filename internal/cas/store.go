@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Gautham Sriram All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package cas
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+type Store struct {
+	dir   string
+	cache *lru
+
+	mu       sync.Mutex
+	inflight map[[32]byte]*call
+	loads    atomic.Uint64
+
+	writers sync.Once
+	queue   chan pending
+	wg      sync.WaitGroup
+	werr    atomic.Pointer[error]
+}
+
+type pending struct {
+	h    [32]byte
+	data *[]byte
+}
+
+var writeBufs = sync.Pool{New: func() any { b := make([]byte, 0, 256<<10); return &b }}
+
+type call struct {
+	done chan struct{}
+	err  error
+}
+
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+
+	return &Store{dir: dir, cache: newLRU(4 << 20), inflight: map[[32]byte]*call{}}, nil
+}
+
+func (s *Store) Dir() string { return s.dir }
+
+func (s *Store) path(h [32]byte) string {
+	name := hex.EncodeToString(h[:])
+	return filepath.Join(s.dir, name[:2], name[2:])
+}
+
+func (s *Store) Has(h [32]byte) bool {
+	_, err := os.Lstat(s.path(h))
+	return err == nil
+}
+
+func (s *Store) Put(data []byte) ([32]byte, error) {
+	h := sha256.Sum256(data)
+	return h, s.PutHashed(h, data)
+}
+
+func (s *Store) PutHashed(h [32]byte, data []byte) error {
+	if s.Has(h) {
+		return nil
+	}
+
+	p := s.path(h)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".tmp-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+
+	if _, err := tmp.Write(encode(data)); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
+
+func (s *Store) ReadAt(h [32]byte, size uint32, off int64, dst []byte) (int, error) {
+	b, err := s.acquire(h, size)
+	if err != nil {
+		return 0, err
+	}
+	defer b.release()
+	if off >= int64(len(b.data)) {
+		return 0, nil
+	}
+	return copy(dst, b.data[off:]), nil
+}
+
+func (s *Store) Get(h [32]byte, size uint32) ([]byte, error) {
+	b, err := s.acquire(h, size)
+	if err != nil {
+		return nil, err
+	}
+	defer b.release()
+	return append([]byte(nil), b.data...), nil
+}
+
+func (s *Store) Prefetch(h [32]byte, size uint32) {
+	if s.cache.has(h) {
+		return
+	}
+	select {
+	case prefetchSlots <- struct{}{}:
+		go func() {
+			defer func() { <-prefetchSlots }()
+			if b, err := s.acquire(h, size); err == nil {
+				b.release()
+			}
+		}()
+	default:
+	}
+}
+
+var prefetchSlots = make(chan struct{}, 16)
+
+func (s *Store) acquire(h [32]byte, size uint32) (*chunkBuf, error) {
+	for {
+		if b, ok := s.cache.get(h); ok {
+			return b, nil
+		}
+		s.mu.Lock()
+		if c, ok := s.inflight[h]; ok {
+			s.mu.Unlock()
+			<-c.done
+			if c.err != nil {
+				return nil, c.err
+			}
+			continue
+		}
+		c := &call{done: make(chan struct{})}
+		s.inflight[h] = c
+		s.mu.Unlock()
+
+		b, err := s.load(h, size)
+		if err == nil {
+			s.cache.put(h, b)
+		}
+		c.err = err
+		s.mu.Lock()
+		delete(s.inflight, h)
+		s.mu.Unlock()
+		close(c.done)
+		return b, err
+	}
+}
+
+var rawBufs = sync.Pool{New: func() any { b := make([]byte, 0, 256<<10); return &b }}
+
+func (s *Store) load(h [32]byte, size uint32) (*chunkBuf, error) {
+	f, err := os.Open(s.path(h))
+	if err != nil {
+		return nil, fmt.Errorf("chunk %x: %w", h[:6], err)
+	}
+	defer f.Close()
+
+	bp := rawBufs.Get().(*[]byte)
+	defer rawBufs.Put(bp)
+	raw := (*bp)[:0]
+	for {
+		if len(raw) == cap(raw) {
+			raw = append(raw, 0)[:len(raw)]
+		}
+		n, err := f.Read(raw[len(raw):cap(raw)])
+		raw = raw[:len(raw)+n]
+		if err == io.EOF || (err == nil && n == 0) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("chunk %x: %w", h[:6], err)
+		}
+	}
+	*bp = raw
+
+	s.loads.Add(1)
+	b := newBuf(int(size))
+	if b.data, err = decodeInto(raw, b.data); err != nil {
+		b.release()
+		return nil, fmt.Errorf("chunk %x: %w", h[:6], err)
+	}
+	return b, nil
+}
+
+func (s *Store) TrimWhenIdle(every time.Duration, release func()) {
+	last := s.loads.Load()
+	trimmed := false
+	for range time.Tick(every) {
+		now := s.loads.Load()
+		switch {
+		case now != last:
+			trimmed = false
+		case !trimmed:
+			s.cache.clear()
+			release()
+			trimmed = true
+		}
+		last = now
+	}
+}
+
+func (s *Store) PutAsync(h [32]byte, data []byte) {
+	if s.Has(h) {
+		return
+	}
+	s.writers.Do(func() {
+		s.queue = make(chan pending, 32)
+		for range min(runtime.GOMAXPROCS(0), 8) {
+			go func() {
+				for p := range s.queue {
+					if err := s.PutHashed(p.h, *p.data); err != nil {
+						s.werr.CompareAndSwap(nil, &err)
+					}
+					writeBufs.Put(p.data)
+					s.wg.Done()
+				}
+			}()
+		}
+	})
+	bp := writeBufs.Get().(*[]byte)
+	*bp = append((*bp)[:0], data...)
+	s.wg.Add(1)
+	s.queue <- pending{h: h, data: bp}
+}
+
+func (s *Store) Flush() error {
+	s.wg.Wait()
+	if err := s.werr.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+func (s *Store) Sync() error {
+	if err := s.Flush(); err != nil {
+		return err
+	}
+	f, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return unix.Syncfs(int(f.Fd()))
+}
+
+func (s *Store) Walk(fn func(h [32]byte, size int64) error) error {
+	return filepath.WalkDir(s.dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := hex.DecodeString(filepath.Base(filepath.Dir(p)) + d.Name())
+		if err != nil || len(b) != 32 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return fn([32]byte(b), info.Size())
+	})
+}
+
+func (s *Store) Remove(h [32]byte) error {
+	err := os.Remove(s.path(h))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

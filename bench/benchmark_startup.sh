@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 set -e
+ROOT=${ROOT:-/tmp/kaiten-bench}
+K=${KAITEN:-./kaiten}
 
-MODE=${1:-lazy}
-
-echo "Mode: $MODE"
-
-echo
-echo "Startup latency"
-
-hyperfine \
-    --warmup 5 \
-    'sudo ./kaiten run /bin/true'
-
-echo
-echo "Peak memory"
-
-/usr/bin/time -v \
-    sudo ./kaiten run /bin/true
+export KAITEN_ROOT=$(mktemp -d)
+trap 'rm -rf "$KAITEN_ROOT" kaiten-data' EXIT
+"$K" pull alpine >/dev/null
+"$K" import "$ROOT" bench-data >/dev/null
+printf 'name: lazy\nimages:\n  big:\n    from: alpine\n    steps:\n      - copy: --from=bench-data:latest /data /data\n' >"$KAITEN_ROOT/kaiten.yml"
+(cd "$KAITEN_ROOT" && "$K" build >/dev/null)
+hyperfine --warmup 3 -N "$K run --rm --network none alpine true" "$K run --rm --network none lazy-big true"
+rm -rf "$KAITEN_ROOT"

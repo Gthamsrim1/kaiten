@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Gautham Sriram All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package image
+
+import (
+	"archive/tar"
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Gthamsrim1/kaiten/internal/home"
+	"github.com/Gthamsrim1/kaiten/internal/layer"
+)
+
+type archiveManifest struct {
+	Config   string
+	RepoTags []string
+	Layers   []string
+}
+
+func SaveArchive(w io.Writer, names []string) error {
+	st, err := Objects()
+	if err != nil {
+		return err
+	}
+	tw := tar.NewWriter(w)
+	var manifest []archiveManifest
+
+	for _, name := range names {
+		img, err := Get(name)
+		if err != nil {
+			return err
+		}
+		m := archiveManifest{RepoTags: TagsOf(img.ID)}
+		if r, err := ParseRef(name); err == nil && !strings.HasPrefix(img.ID, "sha256:"+hexOf(name)) {
+			m.RepoTags = []string{r.Name()}
+		}
+
+		var diffIDs []string
+		for _, d := range img.Layers {
+			t, err := LayerTarball(d, st, false)
+			if err != nil {
+				return err
+			}
+			member := hexOf(t.DiffID) + "/layer.tar"
+			err = writeMember(tw, member, t.Size, t.File)
+			t.Close()
+			if err != nil {
+				return err
+			}
+			RememberDiffID(t.DiffID, d)
+			diffIDs = append(diffIDs, t.DiffID)
+			m.Layers = append(m.Layers, member)
+		}
+
+		cfg := OCIConfig(img, diffIDs)
+		s := sha256.Sum256(cfg)
+		m.Config = hex.EncodeToString(s[:]) + ".json"
+		if err := writeMember(tw, m.Config, int64(len(cfg)), strings.NewReader(string(cfg))); err != nil {
+			return err
+		}
+		manifest = append(manifest, m)
+	}
+
+	data, _ := json.Marshal(manifest)
+	if err := writeMember(tw, "manifest.json", int64(len(data)), strings.NewReader(string(data))); err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+func writeMember(tw *tar.Writer, name string, size int64, r io.Reader) error {
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: size, ModTime: time.Unix(0, 0), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	_, err := io.Copy(tw, r)
+	return err
+}
+
+func LoadArchive(f *os.File) ([]*Image, error) {
+	unlock, err := home.RLock("store")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	small := map[string][]byte{}
+
+	if err := eachMember(f, func(name string, size int64, r io.Reader) error {
+		if strings.HasSuffix(name, ".json") || size <= 1<<20 {
+			data, err := io.ReadAll(io.LimitReader(r, 16<<20))
+			small[name] = data
+			return err
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var manifest []archiveManifest
+	if err := json.Unmarshal(small["manifest.json"], &manifest); err != nil {
+		return nil, errors.New("not a docker archive: missing manifest.json")
+	}
+
+	type config struct {
+		Architecture string
+		Config       Config
+		RootFS       struct {
+			DiffIDs []string `json:"diff_ids"`
+		} `json:"rootfs"`
+	}
+	configs := map[string]*config{}
+	diffOf := map[string]string{}
+	for _, m := range manifest {
+		var cfg config
+		if err := json.Unmarshal(small[m.Config], &cfg); err != nil {
+			return nil, fmt.Errorf("config %s: %w", m.Config, err)
+		}
+		configs[m.Config] = &cfg
+		for i, l := range m.Layers {
+			if i < len(cfg.RootFS.DiffIDs) {
+				diffOf[l] = cfg.RootFS.DiffIDs[i]
+			}
+		}
+	}
+
+	st, err := Objects()
+	if err != nil {
+		return nil, err
+	}
+	stored := map[string]string{}
+	sizes := map[string]int64{}
+	for member, diffID := range diffOf {
+		if d, ok := LayerByDiffID(diffID); ok {
+			stored[member] = d
+		}
+	}
+	if err := eachMember(f, func(name string, _ int64, r io.Reader) error {
+		if _, wanted := diffOf[name]; !wanted || stored[name] != "" {
+			return nil
+		}
+		plain, err := layer.Decompress(bufio.NewReader(r))
+		if err != nil {
+			return err
+		}
+		entries, err := layer.FromTar(plain, st)
+		if err != nil {
+			return err
+		}
+		d, err := SaveLayer(entries)
+		stored[name], sizes[name] = d, layer.Size(entries)
+		RememberDiffID(diffOf[name], d)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	st.Sync()
+
+	var out []*Image
+	for _, m := range manifest {
+		cfg := configs[m.Config]
+		var digests []string
+		var size int64
+		for _, l := range m.Layers {
+			d := stored[l]
+			if d == "" {
+				return nil, fmt.Errorf("layer %s missing from archive", l)
+			}
+			if _, ok := sizes[l]; !ok {
+				entries, err := layer.Load(LayerPath(d))
+				if err != nil {
+					return nil, err
+				}
+				sizes[l] = layer.Size(entries)
+			}
+			digests = append(digests, d)
+			size += sizes[l]
+		}
+		img, err := FromLayers(digests, size, cfg.Architecture, cfg.Config)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range m.RepoTags {
+			if err := Tag(t, img.ID); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, img)
+	}
+	return out, nil
+}
+
+func eachMember(f *os.File, fn func(name string, size int64, r io.Reader) error) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	tr := tar.NewReader(f)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			if err := fn(strings.TrimPrefix(hdr.Name, "./"), hdr.Size, tr); err != nil {
+				return err
+			}
+		}
+	}
+}

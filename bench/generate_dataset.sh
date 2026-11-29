@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 set -e
 
-ROOT=/tmp/kaiten-bench
+ROOT=${ROOT:-/tmp/kaiten-bench}
+FILES=${FILES:-5000}
+SIZE_MB=${SIZE_MB:-1}
 
 rm -rf "$ROOT"
 mkdir -p "$ROOT/data"
 
-echo "Generating 5 GB dataset..."
-
-for i in $(seq 1 5000); do
-    dd if=/dev/urandom \
-       of="$ROOT/data/$i.bin" \
-       bs=1M count=1 status=none
+echo "Generating $FILES x ${SIZE_MB} MB dataset in $ROOT..."
+for i in $(seq 1 "$FILES"); do
+    dd if=/dev/urandom of="$ROOT/data/$i.bin" bs=1M count="$SIZE_MB" status=none
 done
-
-echo
-echo "Dataset created."
 
 find "$ROOT" -type f | wc -l
 du -sh "$ROOT"

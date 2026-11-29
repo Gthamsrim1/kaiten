@@ -1,66 +1,45 @@
 # Kaiten Benchmarks
 
-This directory contains reproducible benchmarks for Kaiten.
+Reproducible benchmarks comparing kaiten with Docker on the same machine.
+Results are written to `bench/results/` (markdown and hyperfine JSON).
 
 ## Requirements
 
-- hyperfine
-- GNU time (`/usr/bin/time`)
-- Go build of `kaiten`
-
-Install:
-
-```bash
-sudo apt install hyperfine time
-```
-
-## Generate a Dataset
-
-Creates a synthetic 5 GB filesystem consisting of 5,000 random 1 MB files.
+- a built `kaiten` (built automatically if missing)
+- `hyperfine`, `python3`, `curl`
+- Docker with `docker compose` and BuildKit, for the comparisons (each suite
+  still runs kaiten alone without Docker)
 
 ```bash
-./generate_dataset.sh
+sudo apt install hyperfine
 ```
 
-## Import Benchmark
+## Running
 
 ```bash
-./benchmark_import.sh
+bench/run_all.sh                       # every suite, writes results/summary.md
+bench/run_all.sh lifecycle io          # selected suites
+DOCKER_COLD_PULL=1 bench/run_all.sh pull   # also `docker rmi` the pull images first
 ```
 
-Measures:
+kaiten uses `$KAITEN_ROOT` (default `~/.cache/kaiten-bench`), never your real
+store. `RUNS` sets hyperfine runs (default 10).
 
-- Import time
-- Repository size
-- Number of stored objects
+| suite | measures |
+|---|---|
+| `footprint` | install size, idle memory, per-container and N-container memory |
+| `pull` | cold pull time, disk usage of common images, rmi + GC |
+| `lifecycle` | run, create, start, rm, exec, ps, inspect, logs, stop, pause latency |
+| `io` | image reads (cold and warm), metadata walks, writes, copy-up inside containers |
+| `build` | kaiten.yml vs Dockerfile builds: cold, cached, source and dependency changes |
+| `dedup` | disk cost of small changes to large files; startup vs image size |
+| `transfer` | commit, save, load, push, pull from a local registry |
+| `compose` | `kaiten up/down` vs `docker compose up/down`, memory of a running stack |
+| `vfs` | the original KaitenFS import, dedup and lazy-startup benchmarks |
+| `micro` | Go microbenchmarks of the chunker, chunk store, layers and VFS |
 
-## Startup Benchmark
+`benchmark_import.sh`, `benchmark_dedup.sh` and `benchmark_startup.sh` run on a
+dataset from `generate_dataset.sh` (`FILES` x `SIZE_MB`, default 5000 x 1 MB).
 
-Benchmark lazy loading:
-
-```bash
-./benchmark_startup.sh lazy
-```
-
-Benchmark eager loading:
-
-```bash
-./benchmark_startup.sh eager
-```
-
-Measures:
-
-- Startup latency
-- Peak memory usage
-
-## Deduplication Benchmark
-
-```bash
-./benchmark_dedup.sh
-```
-
-Measures:
-
-- Objects after first import
-- Objects after second import
-- Additional objects created
+Profiling a container's shim: `KAITEN_SHIM_PROFILE=/tmp/shim.prof kaiten run ...`
+writes a CPU profile (and a heap profile 15 s in) for `go tool pprof`.
