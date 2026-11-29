@@ -200,10 +200,69 @@ func TestCacheHelpers(t *testing.T) {
 	if v := cacheVolume("/root/.cache/pip/"); v != "kaiten-cache-root-cache-pip" {
 		t.Errorf("cache volume %q", v)
 	}
-	if u, g := parseChown("33"); u != 33 || g != 33 {
-		t.Errorf("chown 33 = %d:%d", u, g)
-	}
-	if d := describe(project.Step{Run: "a\nb"}); !strings.Contains(d, "run a b") {
+	if d := describe(project.Step{Run: "a\nb"}); d != "RUN a b" {
 		t.Errorf("describe %q", d)
+	}
+}
+
+func TestCopyChownNames(t *testing.T) {
+	dir := context(t)
+	os.MkdirAll(filepath.Join(dir, "etc"), 0o755)
+	os.WriteFile(filepath.Join(dir, "etc/passwd"), []byte("root:x:0:0:root:/root:/bin/sh\napp:x:1001:1002::/home/app:/bin/sh\nsolo:x:1500:1500::/:/bin/sh\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "etc/group"), []byte("root:x:0:\napp:x:1003:\nstaff:x:50:app\n"), 0o644)
+	recipes := map[string]*project.Recipe{
+		"base": {From: "scratch", Steps: []project.Step{{Copy: "etc/passwd /etc/passwd"}, {Copy: "etc/group /etc/group"}}},
+		"img": {From: "base", Steps: []project.Step{
+			{Copy: "--chown=app:app a.txt /both"},
+			{Copy: "--chown=app a.txt /user-only"},
+			{Copy: "--chown=app:staff a.txt /named-group"},
+			{Copy: "--chown=solo a.txt /no-same-group"},
+			{Copy: "--chown=1000:50 a.txt /numeric"},
+			{Copy: "--chown=33 a.txt /numeric-user"},
+		}},
+	}
+	img, err := builder(t, dir, recipes).Build("img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := tree(t, img)
+	for p, want := range map[string][2]uint32{
+		"both": {1001, 1003}, "user-only": {1001, 1003}, "named-group": {1001, 50},
+		"no-same-group": {1500, 1500}, "numeric": {1000, 50}, "numeric-user": {33, 33},
+	} {
+		e := layer.Lookup(root, p).Entry
+		if e.UID != want[0] || e.GID != want[1] {
+			t.Errorf("%s owned by %d:%d, want %d:%d", p, e.UID, e.GID, want[0], want[1])
+		}
+	}
+
+	for name, step := range map[string]string{
+		"unknown user":  "--chown=ghost a.txt /x",
+		"unknown group": "--chown=app:ghosts a.txt /x",
+	} {
+		bad := map[string]*project.Recipe{"base": recipes["base"], "x": {From: "base", Steps: []project.Step{{Copy: step}}}}
+		if _, err := builder(t, dir, bad).Build("x"); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	scratch := map[string]*project.Recipe{"x": {From: "scratch", Steps: []project.Step{{Copy: "--chown=app a.txt /x"}}}}
+	if _, err := builder(t, dir, scratch).Build("x"); err == nil || !strings.Contains(err.Error(), "/etc/passwd") {
+		t.Errorf("name on scratch: %v", err)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	for step, want := range map[*project.Step]string{
+		{Copy: "--from=@app/deps /a /b"}:             "COPY --from=deps /a /b",
+		{Copy: "--from=@app/0 /a /b"}:                "COPY --from=stage-0 /a /b",
+		{Workdir: "/app"}:                            "WORKDIR /app",
+		{Env: map[string]string{"B": "2", "A": "1"}}: "ENV A=1 B=2",
+	} {
+		if got := describe(*step); got != want {
+			t.Errorf("describe = %q, want %q", got, want)
+		}
+	}
+	if stageLabel("image") != "" || stageLabel("@x/builder") != "builder " || fromName("alpine") != "docker.io/library/alpine:latest" {
+		t.Error("stage labels")
 	}
 }

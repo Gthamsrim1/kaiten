@@ -163,7 +163,7 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	}
 
 	if c.Config.Network == "pasta" {
-		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false); err != nil {
+		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false, ""); err != nil {
 			cmd.Process.Kill()
 			cmd.Wait()
 			return 0, err

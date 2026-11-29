@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Gautham Sriram All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/home"
+	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/registry"
+	"github.com/Gthamsrim1/kaiten/internal/runtime"
+)
+
+func cmdSave(args []string) {
+	cmd := newCommand("save", "[OPTIONS] IMAGE [IMAGE...]")
+	output := cmd.string("o,output", "", "write to a file instead of stdout")
+	names := cmd.parse(args)
+	if len(names) == 0 {
+		cmd.Usage()
+		os.Exit(1)
+	}
+	var w io.Writer = os.Stdout
+	if *output != "" {
+		f, err := os.Create(*output)
+		if err != nil {
+			fatal(err)
+		}
+		defer f.Close()
+		w = f
+	} else if isTerminal(os.Stdout) {
+		fatalf("refusing to write an archive to a terminal: use -o or redirect")
+	}
+	if err := image.SaveArchive(w, names); err != nil {
+		fatal(err)
+	}
+}
+
+func cmdLoad(args []string) {
+	cmd := newCommand("load", "[OPTIONS]")
+	input := cmd.string("i,input", "", "read from a tar archive file instead of stdin")
+	cmd.parse(args)
+
+	f := os.Stdin
+	if *input != "" {
+		var err error
+		if f, err = os.Open(*input); err != nil {
+			fatal(err)
+		}
+		defer f.Close()
+	} else {
+		os.MkdirAll(home.Path("tmp"), 0o755)
+		tmp, err := os.CreateTemp(home.Path("tmp"), "load-")
+		if err != nil {
+			fatal(err)
+		}
+		defer os.Remove(tmp.Name())
+		if _, err := io.Copy(tmp, os.Stdin); err != nil {
+			fatal(err)
+		}
+		f = tmp
+	}
+	imgs, err := image.LoadArchive(f)
+	if err != nil {
+		fatal(err)
+	}
+	for _, img := range imgs {
+		for _, t := range image.TagsOf(img.ID) {
+			fmt.Println("Loaded image:", t)
+		}
+		if len(image.TagsOf(img.ID)) == 0 {
+			fmt.Println("Loaded image ID:", img.ID)
+		}
+	}
+}
+
+func cmdPush(args []string) {
+	names := newCommand("push", "IMAGE[:TAG]").parse(args)
+	if len(names) != 1 {
+		fatalf("push requires exactly one image")
+	}
+	img, err := image.Get(names[0])
+	if err != nil {
+		fatal(err)
+	}
+	if err := registry.Push(img, names[0], os.Stdout); err != nil {
+		fatal(err)
+	}
+}
+
+func cmdCommit(args []string) {
+	rest := newCommand("commit", "CONTAINER [REPOSITORY[:TAG]]").parse(args)
+	if len(rest) < 1 || len(rest) > 2 {
+		fatalf("commit requires a container and an optional name")
+	}
+	c, err := container.Find(rest[0])
+	if err != nil {
+		fatal(err)
+	}
+	tag := ""
+	if len(rest) == 2 {
+		tag = rest[1]
+	}
+	id, err := runtime.Commit(c, tag)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Println(id)
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}

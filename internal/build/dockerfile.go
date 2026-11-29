@@ -8,20 +8,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 )
 
 func (b *Builder) buildDockerfile(name string, r *project.Recipe) (*image.Image, error) {
 	path := b.path(r.Dockerfile)
+	row := b.board.Add("[internal] load build definition from "+filepath.Base(path), "")
+	row.Start("")
 	stages, err := ParseDockerfile(path, r.Args, "@"+name+"/")
 	if err != nil {
+		row.Finish(progress.Failed, err.Error())
 		return nil, err
 	}
+	row.Finish(progress.Done, "")
 	last := stages[len(stages)-1]
 	for _, s := range stages[:len(stages)-1] {
 		s.Recipe.Context = r.Context
@@ -29,7 +35,7 @@ func (b *Builder) buildDockerfile(name string, r *project.Recipe) (*image.Image,
 	}
 	last.Recipe.Context, last.Recipe.Tag = r.Context, r.Tag
 	b.Recipes[name] = last.Recipe
-	return b.Build(name)
+	return b.nested(name)
 }
 
 type Stage struct {

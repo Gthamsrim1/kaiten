@@ -16,6 +16,15 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 )
 
+func LayerDigest(entries []layer.Entry) string {
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(entries); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func SaveLayer(entries []layer.Entry) (string, error) {
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(entries); err != nil {

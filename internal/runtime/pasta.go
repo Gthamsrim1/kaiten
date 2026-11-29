@@ -15,10 +15,12 @@ import (
 
 const DNSForward = "169.254.1.1"
 
-func StartPasta(pid int, ports []container.Port, fromHost bool) error {
+func StartPasta(pid int, ports []container.Port, fromHost bool, pidFile string) error {
 	args := []string{"--config-net", "--quiet", "--dns-forward", DNSForward, "-T", "none", "-U", "none"}
-	tcp, udp := portSpecs(ports)
-	args = append(args, "-t", tcp, "-u", udp)
+	if pidFile != "" {
+		args = append(args, "--pid", pidFile)
+	}
+	args = append(args, portArgs(ports)...)
 	if fromHost {
 		args = append(args, strconv.Itoa(pid))
 	} else {
@@ -32,24 +34,24 @@ func StartPasta(pid int, ports []container.Port, fromHost bool) error {
 	return nil
 }
 
-func portSpecs(ports []container.Port) (tcp, udp string) {
-	var t, u []string
+func portArgs(ports []container.Port) []string {
+	var tcp, udp []string
 	for _, p := range ports {
 		spec := strconv.Itoa(p.HostPort) + ":" + strconv.Itoa(p.ContainerPort)
 		if p.HostIP != "" {
 			spec = p.HostIP + "/" + spec
 		}
 		if p.Proto == "udp" {
-			u = append(u, spec)
+			udp = append(udp, "-u", spec)
 		} else {
-			t = append(t, spec)
+			tcp = append(tcp, "-t", spec)
 		}
 	}
-	join := func(s []string) string {
-		if len(s) == 0 {
-			return "none"
-		}
-		return strings.Join(s, ",")
+	if len(tcp) == 0 {
+		tcp = []string{"-t", "none"}
 	}
-	return join(t), join(u)
+	if len(udp) == 0 {
+		udp = []string{"-u", "none"}
+	}
+	return append(tcp, udp...)
 }

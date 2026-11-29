@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
@@ -28,6 +31,8 @@ type Builder struct {
 	Out     io.Writer
 	built   map[string]*image.Image
 	depth   int
+	board   *progress.Board
+	failed  *progress.Row
 }
 
 type state struct {
@@ -45,6 +50,17 @@ func (b *Builder) Build(name string) (*image.Image, error) {
 			return nil, err
 		}
 		defer unlock()
+		b.board, b.failed = progress.New(b.Out, progress.Build, ""), nil
+		img, err := b.nested(name)
+		b.report(img, name, err)
+		return img, err
+	}
+	return b.nested(name)
+}
+
+func (b *Builder) nested(name string) (*image.Image, error) {
+	if img, ok := b.built[name]; ok {
+		return img, nil
 	}
 	b.depth++
 	defer func() { b.depth-- }()
@@ -59,7 +75,22 @@ func (b *Builder) Build(name string) (*image.Image, error) {
 		return b.buildDockerfile(name, r)
 	}
 
-	st, err := b.base(r.From)
+	for _, step := range r.Steps {
+		if m := fromFlag.FindStringSubmatch(step.Copy); m != nil && b.Recipes[m[1]] != nil {
+			if _, err := b.nested(m[1]); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	label := stageLabel(name)
+	total := 1
+	for _, s := range r.Steps {
+		if s.Run != "" || s.Copy != "" || s.Workdir != "" {
+			total++
+		}
+	}
+	st, err := b.base(r.From, fmt.Sprintf("[%s1/%d] FROM %s", label, total, fromName(r.From)))
 	if err != nil {
 		return nil, err
 	}
@@ -75,10 +106,28 @@ func (b *Builder) Build(name string) (*image.Image, error) {
 	}
 
 	ctx := b.path(r.Context)
-	for i, step := range r.Steps {
-		fmt.Fprintf(b.Out, "[%s %d/%d] %s\n", name, i+1, len(r.Steps), describe(step))
-		if err := b.step(st, step, ctx); err != nil {
-			return nil, fmt.Errorf("image %s, step %d: %w", name, i+1, err)
+	n := 1
+	for _, step := range r.Steps {
+		var row *progress.Row
+		if step.Run != "" || step.Copy != "" || step.Workdir != "" {
+			n++
+			row = b.board.Add(fmt.Sprintf("[%s%d/%d] %s", label, n, total, describe(step)), "")
+			row.Start("")
+		}
+		cached, err := b.step(st, step, ctx, row)
+		if err != nil {
+			if row != nil {
+				row.Finish(progress.Failed, err.Error())
+				b.failed = row
+			}
+			return nil, err
+		}
+		if row != nil {
+			if cached {
+				row.Finish(progress.Cached, "")
+			} else {
+				row.Finish(progress.Done, "")
+			}
 		}
 	}
 
@@ -95,10 +144,61 @@ func (b *Builder) Build(name string) (*image.Image, error) {
 		if err := image.Tag(b.Tag(name), img.ID); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(b.Out, "Built %s (%s)\n", b.Tag(name), image.ShortID(img.ID))
 	}
 	b.built[name] = img
 	return img, nil
+}
+
+func (b *Builder) report(img *image.Image, name string, err error) {
+	if err == nil {
+		row := b.board.Add("exporting to image", "")
+		row.Start("")
+		b.board.Sub("writing image "+img.ID, "").Finish(progress.Done, "")
+		if b.Tag != nil {
+			b.board.Sub("naming to "+qualified(b.Tag(name)), "").Finish(progress.Done, "")
+		}
+		row.Finish(progress.Done, "")
+	}
+	b.board.Stop()
+	if err != nil && b.failed != nil {
+		fmt.Fprintf(b.Out, "------\n > %s:\n", strings.TrimPrefix(b.failed.Name(), "ERROR "))
+		for _, l := range b.failed.Tail() {
+			fmt.Fprintln(b.Out, l)
+		}
+		fmt.Fprintln(b.Out, "------")
+	}
+}
+
+var fromFlag = regexp.MustCompile(`--from=(\S+)`)
+
+func stageLabel(name string) string {
+	if i := strings.LastIndex(name, "/"); strings.HasPrefix(name, "@") && i >= 0 {
+		name = name[i+1:]
+		if _, err := strconv.Atoi(name); err == nil {
+			name = "stage-" + name
+		}
+	}
+	if name == "image" {
+		return ""
+	}
+	return name + " "
+}
+
+func fromName(from string) string {
+	if strings.HasPrefix(from, "@") {
+		return strings.TrimSpace(stageLabel(from))
+	}
+	if r, err := image.ParseRef(from); err == nil {
+		return r.Registry + "/" + r.Repo + ":" + r.Reference()
+	}
+	return from
+}
+
+func qualified(tag string) string {
+	if r, err := image.ParseRef(tag); err == nil {
+		return r.Registry + "/" + r.Repo + ":" + r.Reference()
+	}
+	return tag
 }
 
 func (b *Builder) path(p string) string {
@@ -108,16 +208,25 @@ func (b *Builder) path(p string) string {
 	return filepath.Join(b.Dir, p)
 }
 
-func (b *Builder) base(from string) (*state, error) {
+func (b *Builder) base(from, title string) (*state, error) {
 	if from == "scratch" {
 		return &state{}, nil
 	}
 	var img *image.Image
 	var err error
 	if b.Recipes[from] != nil {
-		img, err = b.Build(from)
+		img, err = b.nested(from)
+		row := b.board.Add(title, "")
+		row.Finish(progress.Done, "")
 	} else {
-		img, err = registry.Ensure(from, b.Pull, b.Out)
+		row := b.board.Add(title, "")
+		row.Start("")
+		img, err = registry.EnsureWith(from, b.Pull, progress.NestedPull(b.board))
+		if err != nil {
+			row.Finish(progress.Failed, err.Error())
+		} else {
+			row.Finish(progress.Done, "")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -154,33 +263,44 @@ func finish(st *state, r *project.Recipe) {
 	}
 }
 
-func (st *state) commitLayer(entries []layer.Entry) error {
+func (st *state) commitLayer(entries []layer.Entry) (bool, error) {
+	existed := image.HasLayer(image.LayerDigest(entries))
 	img, err := image.NewLocal(st.img, [][]layer.Entry{entries}, st.cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(image.TagsOf(img.ID)) == 0 {
 		img.Intermediate = true
 		if err := image.Save(img); err != nil {
-			return err
+			return false, err
 		}
 	}
 	st.img = img
-	return nil
+	return existed, nil
 }
 
 func describe(s project.Step) string {
 	switch {
 	case s.Run != "":
-		return "run " + strings.ReplaceAll(s.Run, "\n", " ")
+		return "RUN " + strings.Join(strings.Fields(s.Run), " ")
 	case s.Copy != "":
-		return "copy " + s.Copy
+		return "COPY " + fromFlag.ReplaceAllStringFunc(s.Copy, func(m string) string {
+			return "--from=" + strings.TrimSpace(stageLabel(fromFlag.FindStringSubmatch(m)[1]))
+		})
 	case s.Workdir != "":
-		return "workdir " + s.Workdir
+		return "WORKDIR " + s.Workdir
 	case s.User != "":
-		return "user " + s.User
+		return "USER " + s.User
 	}
-	return fmt.Sprintf("env %v", s.Env)
+	keys := make([]string, 0, len(s.Env))
+	for k := range s.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for i, k := range keys {
+		keys[i] = k + "=" + s.Env[k]
+	}
+	return "ENV " + strings.Join(keys, " ")
 }
 
 func setEnv(env []string, k, v string) []string {

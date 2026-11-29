@@ -155,9 +155,19 @@ func TestDetachedLifecycle(t *testing.T) {
 
 	host := t.TempDir()
 	os.WriteFile(filepath.Join(host, "payload"), []byte("copied in"), 0o644)
-	ok(t, "cp", filepath.Join(host, "payload"), "life:/tmp/payload")
+	if r := k(t, "", "cp", filepath.Join(host, "payload"), "life:/tmp/payload"); r.code != 0 {
+		t.Fatalf("cp in: %s", r.err)
+	}
 	if out := ok(t, "exec", "life", "cat", "/tmp/payload"); out != "copied in" {
 		t.Errorf("cp in: %q", out)
+	}
+	if out := ok(t, "exec", "life", "stat", "-c", "%u", "/tmp/payload"); out != "0\n" {
+		t.Errorf("file copied in is owned by uid %q, want root", out)
+	}
+	ok(t, "exec", "life", "sh", "-c", "mkdir -p /srv/private && echo p > /srv/private/f && chown -R 65534 /srv/private && chmod -R 700 /srv/private")
+	ok(t, "cp", "life:/srv/private", host)
+	if b, err := os.ReadFile(filepath.Join(host, "private/f")); err != nil || string(b) != "p\n" {
+		t.Errorf("cp out of a directory only its owner can read: %q %v", b, err)
 	}
 	ok(t, "cp", "life:/etc/passwd", filepath.Join(host, "passwd"))
 	if b, _ := os.ReadFile(filepath.Join(host, "passwd")); !strings.Contains(string(b), "root:") {

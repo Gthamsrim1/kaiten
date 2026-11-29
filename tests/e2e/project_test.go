@@ -49,7 +49,7 @@ images:
 	if out := ok(t, "run", "--rm", "--network", "none", "e2eb-app:latest"); out != "app 1 compiled\n" {
 		t.Errorf("built image ran %q", out)
 	}
-	if r := inDir(t, dir, "build"); r.code != 0 || !strings.Contains(r.out, "CACHED") {
+	if r := inDir(t, dir, "build"); r.code != 0 || !strings.Contains(r.err, "CACHED") {
 		t.Errorf("rebuild did not use the cache: %s", r.out)
 	}
 	if strings.Contains(ok(t, "run", "--rm", "--network", "none", "e2eb-app:latest", "ls", "/cache"), "stamp") {
@@ -57,7 +57,7 @@ images:
 	}
 
 	os.WriteFile(filepath.Join(dir, "kaiten.yml"), []byte("images:\n  bad:\n    from: "+image+"\n    steps:\n      - run: exit 4\n"), 0o644)
-	if r := inDir(t, dir, "build"); r.code == 0 || !strings.Contains(r.err, "exit code 4") {
+	if r := inDir(t, dir, "build"); r.code == 0 || !strings.Contains(r.err, "did not complete successfully: exit code: 4") {
 		t.Errorf("failing step: %d %s", r.code, r.err)
 	}
 }
@@ -102,7 +102,7 @@ services:
 	defer inDir(t, dir, "down", "-v")
 
 	r := inDir(t, dir, "up", "-d")
-	if r.code != 0 || !strings.Contains(r.out, "first  ready") || !strings.Contains(r.out, "second  started") {
+	if r.code != 0 || !strings.Contains(r.err, "Container e2estack-first  Healthy") || !strings.Contains(r.err, "Container e2estack-second  Started") {
 		t.Fatalf("up: %s %s", r.out, r.err)
 	}
 	ps := ok(t, "ps")
@@ -112,11 +112,11 @@ services:
 	eventually(t, "second to log", func() bool {
 		return strings.Contains(k(t, "", "exec", "e2estack-second", "cat", "/store/log").out, "second saw 1")
 	})
-	if r := inDir(t, dir, "up", "-d"); !strings.Contains(r.out, "up to date") {
+	if r := inDir(t, dir, "up", "-d"); !strings.Contains(r.err, "Container e2estack-first  Running") || strings.Contains(r.err, "Created") {
 		t.Errorf("second up recreated services: %s", r.out)
 	}
 
-	if r := inDir(t, dir, "down"); r.code != 0 || !strings.Contains(r.out, "removed") {
+	if r := inDir(t, dir, "down"); r.code != 0 || !strings.Contains(r.err, "Container e2estack-first  Removed") || !strings.Contains(r.err, "Removed") {
 		t.Fatalf("down: %s %s", r.out, r.err)
 	}
 	if strings.Contains(ok(t, "ps", "-a"), "e2estack") {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
@@ -21,6 +22,7 @@ const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 const ExecFD = 4
 
 func Main(id string) error {
+	goruntime.LockOSThread()
 	unix.CloseOnExec(ExecFD)
 
 	if _, err := io.ReadFull(os.NewFile(3, "go"), make([]byte, 1)); err != nil {

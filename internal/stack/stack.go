@@ -17,7 +17,6 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/project"
-	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
 const (
@@ -105,8 +104,10 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 	if cfg.Mounts, err = container.ParseMounts(vols, svc.Tmpfs); err != nil {
 		return cfg, err
 	}
-	if network == "host" {
-		cfg.Ports = nil
+	if network == "pod" {
+		if cfg.Ports, err = container.ParsePorts(svc.Ports, false, nil); err != nil {
+			return cfg, err
+		}
 	}
 	for other := range s.File.Services {
 		cfg.ExtraHosts = append(cfg.ExtraHosts, other+":127.0.0.1")
@@ -117,13 +118,6 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 	sum := sha256.Sum256(data)
 	cfg.Labels[labelHash] = hex.EncodeToString(sum[:8])
 	return cfg, nil
-}
-
-func (s *Stack) image(svc *project.Service, b *build.Builder) (*image.Image, error) {
-	if s.File.Images[svc.Image] != nil {
-		return b.Build(svc.Image)
-	}
-	return registry.Ensure(svc.Image, "missing", s.Out)
 }
 
 func (s *Stack) ports() ([]container.Port, error) {

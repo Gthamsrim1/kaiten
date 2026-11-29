@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,17 +43,19 @@ func TestParseSignal(t *testing.T) {
 	}
 }
 
-func TestPortSpecs(t *testing.T) {
-	tcp, udp := portSpecs([]container.Port{
+func TestPortArgs(t *testing.T) {
+	got := portArgs([]container.Port{
 		{HostPort: 8080, ContainerPort: 80, Proto: "tcp"},
-		{HostIP: "127.0.0.1", HostPort: 5432, ContainerPort: 5432, Proto: "tcp"},
+		{HostIP: "127.0.0.1", HostPort: 5433, ContainerPort: 5432, Proto: "tcp"},
+		{HostIP: "127.0.0.1", HostPort: 8025, ContainerPort: 8025, Proto: "tcp"},
 		{HostPort: 53, ContainerPort: 53, Proto: "udp"},
 	})
-	if tcp != "8080:80,127.0.0.1/5432:5432" || udp != "53:53" {
-		t.Errorf("tcp %q udp %q", tcp, udp)
+	want := []string{"-t", "8080:80", "-t", "127.0.0.1/5433:5432", "-t", "127.0.0.1/8025:8025", "-u", "53:53"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("args %q", got)
 	}
-	if tcp, udp := portSpecs(nil); tcp != "none" || udp != "none" {
-		t.Errorf("no ports: %q %q", tcp, udp)
+	if got := portArgs(nil); !reflect.DeepEqual(got, []string{"-t", "none", "-u", "none"}) {
+		t.Errorf("no ports: %q", got)
 	}
 }
 

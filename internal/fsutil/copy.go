@@ -11,7 +11,11 @@ import (
 	"syscall"
 )
 
-func CopyTree(src, dst string) error {
+func CopyTree(src, dst string) error { return copyTree(src, dst, -1, -1) }
+
+func CopyTreeAs(src, dst string, uid, gid int) error { return copyTree(src, dst, uid, gid) }
+
+func copyTree(src, dst string, uid, gid int) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -40,7 +44,11 @@ func CopyTree(src, dst string) error {
 		default:
 			return nil
 		}
-		os.Lchown(out, int(st.Uid), int(st.Gid))
+		if uid >= 0 {
+			os.Lchown(out, uid, gid)
+		} else {
+			os.Lchown(out, int(st.Uid), int(st.Gid))
+		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			os.Chmod(out, info.Mode())
 		}

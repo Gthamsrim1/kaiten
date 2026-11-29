@@ -6,6 +6,7 @@ package pid1
 
 import (
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func contains(list []string, s string) bool {
 }
 
 func boundingSet(t *testing.T) uint64 {
-	data, _ := os.ReadFile("/proc/self/status")
+	data, _ := os.ReadFile("/proc/thread-self/status")
 	for _, line := range strings.Split(string(data), "\n") {
 		if v, ok := strings.CutPrefix(line, "CapBnd:"); ok {
 			n, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
@@ -62,6 +63,8 @@ func TestDropCaps(t *testing.T) {
 	if !nstest.Inside(t, false) {
 		return
 	}
+	goruntime.LockOSThread()
+	defer goruntime.UnlockOSThread()
 	if err := dropCaps([]string{"net_admin"}, []string{"CAP_MKNOD"}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +83,8 @@ func TestDropAllThenAdd(t *testing.T) {
 	if !nstest.Inside(t, false) {
 		return
 	}
+	goruntime.LockOSThread()
+	defer goruntime.UnlockOSThread()
 	if err := dropCaps([]string{"KILL"}, []string{"ALL"}); err != nil {
 		t.Fatal(err)
 	}

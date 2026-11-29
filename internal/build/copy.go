@@ -18,10 +18,12 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/cas"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/passwd"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
-func (b *Builder) copy(st *state, spec string, ctx string) error {
+func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 	var from, chown string
 	var args []string
 	for _, f := range strings.Fields(spec) {
@@ -35,7 +37,7 @@ func (b *Builder) copy(st *state, spec string, ctx string) error {
 		}
 	}
 	if len(args) < 2 {
-		return fmt.Errorf("copy needs a source and a destination: %q", spec)
+		return false, fmt.Errorf("copy needs a source and a destination: %q", spec)
 	}
 	srcs, dst := args[:len(args)-1], args[len(args)-1]
 	toDir := strings.HasSuffix(dst, "/") || len(srcs) > 1
@@ -51,10 +53,13 @@ func (b *Builder) copy(st *state, spec string, ctx string) error {
 		entries, err = copyFromContext(ctx, srcs, dst, toDir)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if chown != "" || from == "" {
-		uid, gid := parseChown(chown)
+		uid, gid, err := resolveChown(st, chown)
+		if err != nil {
+			return false, err
+		}
 		for i := range entries {
 			entries[i].UID, entries[i].GID = uid, gid
 		}
@@ -66,9 +71,9 @@ func (b *Builder) copyFromImage(from string, srcs []string, dst string, toDir bo
 	var img *image.Image
 	var err error
 	if b.Recipes[from] != nil {
-		img, err = b.Build(from)
+		img, err = b.nested(from)
 	} else {
-		img, err = registry.Ensure(from, b.Pull, b.Out)
+		img, err = registry.EnsureWith(from, b.Pull, progress.NestedPull(b.board))
 	}
 	if err != nil {
 		return nil, err
@@ -206,15 +211,66 @@ func ignored(pats []string, rel string) bool {
 	return false
 }
 
-func parseChown(s string) (uint32, uint32) {
-	if s == "" {
-		return 0, 0
+func resolveChown(st *state, spec string) (uint32, uint32, error) {
+	if spec == "" {
+		return 0, 0, nil
 	}
-	u, g, ok := strings.Cut(s, ":")
-	uid, _ := strconv.ParseUint(u, 10, 32)
-	gid := uid
-	if ok {
-		gid, _ = strconv.ParseUint(g, 10, 32)
+	user, group, hasGroup := strings.Cut(spec, ":")
+	if !hasGroup {
+		group = user
 	}
-	return uint32(uid), uint32(gid)
+	uid, uerr := strconv.ParseUint(user, 10, 32)
+	gid, gerr := strconv.ParseUint(group, 10, 32)
+	if uerr == nil && gerr == nil {
+		return uint32(uid), uint32(gid), nil
+	}
+
+	if st.img == nil {
+		return 0, 0, fmt.Errorf("--chown=%s: names need /etc/passwd, and this image is empty", spec)
+	}
+	pw, err := readImageFile(st.img, "etc/passwd")
+	if err != nil {
+		return 0, 0, fmt.Errorf("--chown=%s: %w", spec, err)
+	}
+	gr, _ := readImageFile(st.img, "etc/group")
+	u, err := passwd.LookupData(pw, gr, user+":"+group)
+	if err != nil && !hasGroup {
+		u, err = passwd.LookupData(pw, gr, user)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("--chown=%s: %w", spec, err)
+	}
+	return u.UID, u.GID, nil
+}
+
+func readImageFile(img *image.Image, p string) ([]byte, error) {
+	tree, err := image.Tree(img)
+	if err != nil {
+		return nil, err
+	}
+	n := layer.Lookup(tree, p)
+	for hops := 0; n != nil && n.Entry.Kind == layer.Symlink && hops < 8; hops++ {
+		target := n.Entry.Link
+		if !path.IsAbs(target) {
+			target = path.Join(path.Dir("/"+p), target)
+		}
+		p = target
+		n = layer.Lookup(tree, p)
+	}
+	if n == nil || n.Entry.Kind != layer.Reg {
+		return nil, fmt.Errorf("/%s not found in the image", strings.TrimPrefix(p, "/"))
+	}
+	st, err := image.Objects()
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for _, c := range n.Entry.Chunks {
+		data, err := st.Get(c.Hash, c.Length)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, data...)
+	}
+	return out, nil
 }

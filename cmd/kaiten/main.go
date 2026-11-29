@@ -14,7 +14,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
-const version = "0.2.1"
+const version = "0.2.2"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -63,6 +63,12 @@ func main() {
 		os.Exit(127)
 	case runtime.PodCommand:
 		if runtime.PodMain() != nil {
+			os.Exit(1)
+		}
+		return
+	case "__cp":
+		if err := cpMain(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "kaiten:", err)
 			os.Exit(1)
 		}
 		return

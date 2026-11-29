@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
@@ -59,7 +61,8 @@ func CreatePod(name string, ports []container.Port, network string) (*Pod, error
 	cmd.Process.Release()
 
 	if network == "pasta" {
-		if err := StartPasta(p.Pid, ports, true); err != nil {
+		os.MkdirAll(home.Path("pods"), 0o755)
+		if err := StartPasta(p.Pid, ports, true, pastaPidPath(name)); err != nil {
 			syscall.Kill(p.Pid, syscall.SIGKILL)
 			return nil, err
 		}
@@ -67,9 +70,22 @@ func CreatePod(name string, ports []container.Port, network string) (*Pod, error
 	return p, home.WriteJSON(podPath(name), p)
 }
 
+func pastaPidPath(name string) string { return home.Path("pods", name+".pasta.pid") }
+
 func RemovePod(name string) {
 	if p, err := LoadPod(name); err == nil {
 		syscall.Kill(p.Pid, syscall.SIGTERM)
+	}
+	if data, err := os.ReadFile(pastaPidPath(name)); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
+			if cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); strings.HasPrefix(string(cmdline), "pasta") {
+				syscall.Kill(pid, syscall.SIGTERM)
+				for i := 0; i < 50 && syscall.Kill(pid, 0) == nil; i++ {
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+		}
+		os.Remove(pastaPidPath(name))
 	}
 	os.Remove(podPath(name))
 }

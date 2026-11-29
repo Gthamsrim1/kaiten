@@ -6,6 +6,7 @@ package passwd
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,14 +21,20 @@ type User struct {
 }
 
 func Lookup(root, spec string) (User, error) {
+	pw, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
+	gr, _ := os.ReadFile(filepath.Join(root, "etc/group"))
+	return LookupData(pw, gr, spec)
+}
+
+func LookupData(passwdFile, groupFile []byte, spec string) (User, error) {
 	u := User{Home: "/"}
 	if spec == "" {
 		spec = "0"
 	}
 	name, group, hasGroup := strings.Cut(spec, ":")
 
-	users := parse(filepath.Join(root, "etc/passwd"))
-	groups := parse(filepath.Join(root, "etc/group"))
+	users := parse(passwdFile)
+	groups := parse(groupFile)
 
 	found := false
 	for _, f := range users {
@@ -80,15 +87,9 @@ func lookupGroup(groups [][]string, g string) (uint32, error) {
 	return uint32(n), nil
 }
 
-func parse(path string) [][]string {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
+func parse(data []byte) [][]string {
 	var out [][]string
-	s := bufio.NewScanner(f)
+	s := bufio.NewScanner(bytes.NewReader(data))
 	for s.Scan() {
 		if line := strings.TrimSpace(s.Text()); line != "" && line[0] != '#' {
 			out = append(out, strings.Split(line, ":"))

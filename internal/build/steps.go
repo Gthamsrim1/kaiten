@@ -5,26 +5,32 @@
 package build
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/signal"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
-func (b *Builder) step(st *state, s project.Step, ctx string) error {
+func (b *Builder) step(st *state, s project.Step, ctx string, row *progress.Row) (bool, error) {
 	switch {
 	case s.Run != "":
-		return b.run(st, s)
+		return b.run(st, s, row)
 	case s.Copy != "":
 		return b.copy(st, s.Copy, ctx)
 	case s.Workdir != "":
@@ -45,21 +51,20 @@ func (b *Builder) step(st *state, s project.Step, ctx string) error {
 			st.cfg.Env = setEnv(st.cfg.Env, k, s.Env[k])
 		}
 	default:
-		return fmt.Errorf("empty step")
+		return false, fmt.Errorf("empty step")
 	}
-	return nil
+	return false, nil
 }
 
-func (b *Builder) run(st *state, s project.Step) error {
+func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error) {
 	if st.img == nil {
-		return fmt.Errorf("run needs a base image with a shell, not scratch")
+		return false, fmt.Errorf("run needs a base image with a shell, not scratch")
 	}
 	key := cacheKey(st, s)
 	if !b.NoCache {
 		if img, err := cacheGet(key); err == nil {
-			fmt.Fprintln(b.Out, " => CACHED")
 			st.img = img
-			return nil
+			return true, nil
 		}
 	}
 
@@ -73,38 +78,92 @@ func (b *Builder) run(st *state, s project.Step) error {
 	}
 	c, err := container.New("", cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer runtime.Remove(container.Dir(c.ID))
 
-	code, err := runtime.Start(c, true)
+	code, err := b.runStep(c, row)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if code != 0 {
-		return fmt.Errorf("command failed with exit code %d: %s", code, s.Run)
+		return false, fmt.Errorf("process \"/bin/sh -c %s\" did not complete successfully: exit code: %d", strings.Join(strings.Fields(s.Run), " "), code)
 	}
-	c, err = container.Load(c.ID)
-	if err != nil {
-		return err
+	if c, err = container.Load(c.ID); err != nil {
+		return false, err
 	}
 	id, err := runtime.Commit(c, "")
 	if err != nil {
-		return err
+		return false, err
 	}
 	img, err := image.Get(id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	img.Config = st.cfg
 	if len(image.TagsOf(img.ID)) == 0 {
 		img.Intermediate = true
 	}
 	if err := image.Save(img); err != nil {
-		return err
+		return false, err
 	}
 	st.img = img
-	return cachePut(key, img.ID)
+	return false, cachePut(key, img.ID)
+}
+
+func (b *Builder) runStep(c *container.Container, row *progress.Row) (int, error) {
+	if _, err := runtime.Start(c, false); err != nil {
+		return 0, err
+	}
+	c, err := container.Load(c.ID)
+	if err != nil {
+		return 0, err
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+
+	f, err := os.Open(container.Dir(c.ID, "container.log"))
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var pending []byte
+	buf := make([]byte, 32<<10)
+	for {
+		select {
+		case <-sigs:
+			runtime.Kill(c, syscall.SIGKILL)
+			runtime.Wait(c, 10*time.Second)
+			return 0, fmt.Errorf("interrupted")
+		default:
+		}
+		n, _ := f.Read(buf)
+		pending = append(pending, buf[:n]...)
+		for {
+			i := bytes.IndexByte(pending, '\n')
+			if i < 0 {
+				break
+			}
+			row.Log(string(pending[:i]))
+			pending = pending[i+1:]
+		}
+		if n > 0 {
+			continue
+		}
+		if !container.Alive(c.State.ShimPid, c.ID) {
+			if len(pending) > 0 {
+				row.Log(string(pending))
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	c, err = container.Load(c.ID)
+	if err != nil {
+		return 0, err
+	}
+	return c.State.ExitCode, nil
 }
 
 func cacheKey(st *state, s project.Step) string {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 )
 
 type ociConfig struct {
@@ -32,15 +34,48 @@ type ociConfig struct {
 	} `json:"rootfs"`
 }
 
+type Reporter interface {
+	Message(string)
+	Layer(id string, size int64) *progress.Layer
+}
+
 func Ensure(name, policy string, out io.Writer) (*image.Image, error) {
+	if img, ok, err := local(name, policy); ok || err != nil {
+		return img, err
+	}
 	if policy != "always" {
-		img, err := image.Get(name)
-		if err == nil || !errors.Is(err, image.ErrNotFound) || policy == "never" {
-			return img, err
-		}
-		fmt.Fprintf(out, "Unable to find image '%s' locally\n", name)
+		fmt.Fprintf(out, "Unable to find image '%s' locally\n", displayName(name))
 	}
 	return Pull(name, out)
+}
+
+func EnsureWith(name, policy string, rep Reporter) (*image.Image, error) {
+	if img, ok, err := local(name, policy); ok || err != nil {
+		return img, err
+	}
+	img, _, _, err := PullWith(name, rep)
+	return img, err
+}
+
+func local(name, policy string) (*image.Image, bool, error) {
+	if policy == "always" {
+		return nil, false, nil
+	}
+	img, err := image.Get(name)
+	if err == nil {
+		return img, true, nil
+	}
+	if !errors.Is(err, image.ErrNotFound) || policy == "never" {
+		return nil, false, err
+	}
+	return nil, false, nil
+}
+
+func displayName(name string) string {
+	if r, err := image.ParseRef(name); err == nil {
+		return r.Name()
+	}
+	return name
 }
 
 func Pull(name string, out io.Writer) (*image.Image, error) {
@@ -48,38 +83,64 @@ func Pull(name string, out io.Writer) (*image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := home.RLock("store")
+	v := progress.NewPullView(out)
+	if !strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") && !strings.Contains(name, "@") {
+		v.Message("Using default tag: latest")
+	}
+	img, digest, fresh, err := PullWith(name, v)
+	v.Stop()
 	if err != nil {
 		return nil, err
+	}
+	fmt.Fprintf(out, "Digest: %s\n", digest)
+	if fresh {
+		fmt.Fprintf(out, "Status: Downloaded newer image for %s\n", ref.Name())
+	} else {
+		fmt.Fprintf(out, "Status: Image is up to date for %s\n", ref.Name())
+	}
+	fmt.Fprintln(out, ref.Registry+"/"+ref.Repo+":"+ref.Reference())
+	return img, nil
+}
+
+func PullWith(name string, rep Reporter) (*image.Image, string, bool, error) {
+	ref, err := image.ParseRef(name)
+	if err != nil {
+		return nil, "", false, err
+	}
+	unlock, err := home.RLock("store")
+	if err != nil {
+		return nil, "", false, err
 	}
 	defer unlock()
 
 	c := New(ref, false)
 	m, digest, err := c.Resolve()
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
+	rep.Message(ref.Reference() + ": Pulling from " + ref.Repo)
 
+	fresh := false
 	img, err := image.Get(m.Config.Digest)
 	if err != nil {
-		if img, err = c.fetchImage(m, out); err != nil {
-			return nil, err
+		if img, err = c.fetchImage(m, rep); err != nil {
+			return nil, "", false, err
 		}
+		fresh = true
 	}
 	img.RepoDigests = appendUnique(img.RepoDigests, ref.Repository()+"@"+digest)
 	if err := image.Save(img); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	if ref.Tag != "" {
 		if err := image.Tag(ref.Name(), img.ID); err != nil {
-			return nil, err
+			return nil, "", false, err
 		}
 	}
-	fmt.Fprintf(out, "Digest: %s\nStatus: downloaded %s\n", digest, ref)
-	return img, nil
+	return img, digest, fresh, nil
 }
 
-func (c *Client) fetchImage(m *Manifest, out io.Writer) (*image.Image, error) {
+func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 	cfgBlob, err := c.readBlob(m.Config)
 	if err != nil {
 		return nil, err
@@ -94,6 +155,10 @@ func (c *Client) fetchImage(m *Manifest, out io.Writer) (*image.Image, error) {
 		return nil, err
 	}
 
+	rows := make([]*progress.Layer, len(m.Layers))
+	for i, d := range m.Layers {
+		rows[i] = rep.Layer(image.ShortID(d.Digest), d.Size)
+	}
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -101,21 +166,24 @@ func (c *Client) fetchImage(m *Manifest, out io.Writer) (*image.Image, error) {
 		sem  = make(chan struct{}, 3)
 		size int64
 	)
-	for _, d := range m.Layers {
+	for i, d := range m.Layers {
 		wg.Add(1)
-		go func(d Descriptor) {
+		go func(d Descriptor, row *progress.Layer) {
 			defer wg.Done()
+			if !image.HasLayer(d.Digest) {
+				row.Waiting()
+			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			n, err := c.fetchLayer(d, st, out)
+			n, err := c.fetchLayer(d, st, row)
 			mu.Lock()
 			defer mu.Unlock()
 			size += n
 			if err != nil {
 				errs = append(errs, fmt.Errorf("layer %s: %w", image.ShortID(d.Digest), err))
 			}
-		}(d)
+		}(d, rows[i])
 	}
 	wg.Wait()
 	if len(errs) > 0 {
@@ -138,15 +206,27 @@ func (c *Client) fetchImage(m *Manifest, out io.Writer) (*image.Image, error) {
 	return img, nil
 }
 
-func (c *Client) fetchLayer(d Descriptor, st *cas.Store, out io.Writer) (int64, error) {
-	id := image.ShortID(d.Digest)
+type counter struct {
+	r   io.Reader
+	n   int64
+	of  int64
+	row *progress.Layer
+}
+
+func (c *counter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	c.row.Downloading(c.n, c.of)
+	return n, err
+}
+
+func (c *Client) fetchLayer(d Descriptor, st *cas.Store, row *progress.Layer) (int64, error) {
 	if image.HasLayer(d.Digest) {
 		entries, err := layer.Load(image.LayerPath(d.Digest))
-		fmt.Fprintf(out, "%s: Already exists\n", id)
+		row.Exists()
 		return layer.Size(entries), err
 	}
 
-	fmt.Fprintf(out, "%s: Pulling fs layer (%s)\n", id, HumanSize(d.Size))
 	body, err := c.Blob(d.Digest)
 	if err != nil {
 		return 0, err
@@ -154,7 +234,7 @@ func (c *Client) fetchLayer(d Descriptor, st *cas.Store, out io.Writer) (int64, 
 	defer body.Close()
 
 	h := sha256.New()
-	tee := io.TeeReader(body, h)
+	tee := io.TeeReader(&counter{r: body, of: d.Size, row: row}, h)
 	r, err := layer.Decompress(bufio.NewReaderSize(tee, 1<<20))
 	if err != nil {
 		return 0, err
@@ -170,7 +250,7 @@ func (c *Client) fetchLayer(d Descriptor, st *cas.Store, out io.Writer) (int64, 
 		return 0, fmt.Errorf("digest mismatch: got %s", got)
 	}
 
-	fmt.Fprintf(out, "%s: Pull complete\n", id)
+	row.Done()
 	return layer.Size(entries), layer.Save(image.LayerPath(d.Digest), entries)
 }
 

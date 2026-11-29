@@ -67,6 +67,9 @@ func TestConfig(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Env, []string{"PATH=/bin", "A=1", "FROM_FILE=1", "B=2"}) {
 		t.Errorf("env %v", cfg.Env)
 	}
+	if len(cfg.Ports) != 1 || cfg.Ports[0].HostPort != 8000 {
+		t.Errorf("published ports not recorded for ps: %+v", cfg.Ports)
+	}
 	if cfg.Pod != "shop" || cfg.Network != "pod" || cfg.Hostname != "api" || cfg.User != "1000" || cfg.WorkDir != "/app" {
 		t.Errorf("identity %+v", cfg)
 	}
