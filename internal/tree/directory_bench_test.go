@@ -18,7 +18,7 @@ func BenchmarkCreateFile(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		// name must be unique per iteration — CreateFile errors on collision
+		// name must be unique per iteration - CreateFile errors on collision
 		name := fmt.Sprintf("file-%d", i)
 		_, _ = fs.Root.CreateFile(name, content.Memory(nil), 0644)
 	}
@@ -48,7 +48,7 @@ func BenchmarkDeleteFile(b *testing.B) {
 	}
 }
 
-// Lookup performance as the directory grows — run with -bench=Lookup
+// Lookup performance as the directory grows - run with -bench=Lookup
 // and compare across sizes to see how map lookup + Mount overhead scales.
 func benchmarkLookup(b *testing.B, n int) {
 	fs := newTestFS()
@@ -74,7 +74,7 @@ func BenchmarkLookup_10000(b *testing.B) {
 	benchmarkLookup(b, 10000)
 }
 
-// Readdir cost as a function of directory size — the DirStream allocation
+// Readdir cost as a function of directory size - the DirStream allocation
 // and Children map iteration are the two things worth watching here.
 func benchmarkReaddir(b *testing.B, n int) {
 	fs := newTestFS()
@@ -99,7 +99,7 @@ func BenchmarkReaddir_10000(b *testing.B) {
 	benchmarkReaddir(b, 10000)
 }
 
-// Concurrent create load — exercises the Children mutex under real
+// Concurrent create load - exercises the Children mutex under real
 // contention, each goroutine using a unique name via atomic counter.
 func BenchmarkCreateFileParallel(b *testing.B) {
 	fs := newTestFS()

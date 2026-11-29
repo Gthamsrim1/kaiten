@@ -45,7 +45,7 @@ func BenchmarkMemorySize(b *testing.B) {
 	}
 }
 
-// Exercises the RWMutex under contention — Read should scale roughly
+// Exercises the RWMutex under contention - Read should scale roughly
 // linearly with cores since it's RLock; if it doesn't, that's a signal
 func BenchmarkMemoryReadParallel(b *testing.B) {
 	m := Memory(make([]byte, 4096))

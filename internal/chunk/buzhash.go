@@ -9,6 +9,7 @@ import "math/bits"
 type Buzhash struct {
 	window []byte
 	table  [256]uint64
+	out    [256]uint64
 
 	size   int
 	pos    int
@@ -85,11 +86,15 @@ var randomTable = [256]uint64{
 }
 
 func NewBuzhash(window int) *Buzhash {
-	return &Buzhash{
+	b := &Buzhash{
 		window: make([]byte, window),
 		size:   window,
 		table:  randomTable,
 	}
+	for i, v := range randomTable {
+		b.out[i] = rotl(v, window)
+	}
+	return b
 }
 
 func rotl(v uint64, n int) uint64 {
@@ -99,22 +104,20 @@ func rotl(v uint64, n int) uint64 {
 
 func (b *Buzhash) Roll(next byte) {
 	if b.filled < b.size {
-		b.hash = rotl(b.hash, 1)
-		b.hash ^= b.table[next]
-
+		b.hash = bits.RotateLeft64(b.hash, 1) ^ b.table[next]
 		b.window[b.pos] = next
-		b.pos = (b.pos + 1) % b.size
+		if b.pos++; b.pos == b.size {
+			b.pos = 0
+		}
 		b.filled++
 	}
 
 	old := b.window[b.pos]
-
-	b.hash = rotl(b.hash, 1)
-	b.hash ^= rotl(b.table[old], b.size)
-	b.hash ^= b.table[next]
-
+	b.hash = bits.RotateLeft64(b.hash, 1) ^ b.out[old] ^ b.table[next]
 	b.window[b.pos] = next
-	b.pos = (b.pos + 1) % b.size
+	if b.pos++; b.pos == b.size {
+		b.pos = 0
+	}
 }
 
 func (b *Buzhash) Sum64() uint64 {

@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Gautham Sriram All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package stack
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"sort"
+
+	"github.com/Gthamsrim1/kaiten/internal/build"
+	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/project"
+	"github.com/Gthamsrim1/kaiten/internal/registry"
+)
+
+const (
+	labelProject = "kaiten.project"
+	labelService = "kaiten.service"
+	labelHash    = "kaiten.config-hash"
+)
+
+type Stack struct {
+	File *project.File
+	Out  io.Writer
+}
+
+func (s *Stack) Builder(noCache bool) *build.Builder {
+	network := "host"
+	if _, err := exec.LookPath("pasta"); err == nil {
+		network = "pasta"
+	}
+	return &build.Builder{Dir: s.File.Dir, Recipes: s.File.Images, Tag: s.File.ImageTag,
+		Network: network, Pull: "missing", NoCache: noCache, Out: s.Out}
+}
+
+func (s *Stack) Containers() map[string]*container.Container {
+	out := map[string]*container.Container{}
+	list, _ := container.List()
+	for _, c := range list {
+		if c.Config.Labels[labelProject] == s.File.Name {
+			out[c.Config.Labels[labelService]] = c
+		}
+	}
+	return out
+}
+
+func (s *Stack) config(name string, svc *project.Service, img *image.Image, network string) (container.Config, error) {
+	ic := img.Config
+	cfg := container.Config{
+		Image: svc.Image, ImageID: img.ID, WorkDir: ic.WorkingDir, User: ic.User,
+		Hostname: name, Network: network, Restart: svc.Restart, ReadOnly: svc.ReadOnly,
+		Init: svc.Init, CPUs: svc.CPUs, StopSignal: ic.StopSignal, StopTimeout: 10,
+		Labels: map[string]string{labelProject: s.File.Name, labelService: name},
+	}
+	if network == "pod" {
+		cfg.Pod = s.File.Name
+	}
+	entrypoint, cmd := ic.Entrypoint, ic.Cmd
+	if len(svc.Entrypoint) > 0 {
+		entrypoint, cmd = svc.Entrypoint, nil
+	}
+	if len(svc.Command) > 0 {
+		cmd = svc.Command
+	}
+	cfg.Cmd = append(append([]string(nil), entrypoint...), cmd...)
+	if svc.User != "" {
+		cfg.User = svc.User
+	}
+	if svc.Workdir != "" {
+		cfg.WorkDir = svc.Workdir
+	}
+
+	keys := make([]string, 0, len(svc.Env))
+	for k := range svc.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var env []string
+	for _, k := range keys {
+		env = append(env, k+"="+svc.Env[k])
+	}
+	var files []string
+	for _, f := range svc.EnvFile {
+		files = append(files, s.path(f))
+	}
+	var err error
+	if cfg.Env, err = container.MergeEnv(append([]string(nil), ic.Env...), files, env); err != nil {
+		return cfg, err
+	}
+	if cfg.Memory, err = container.ParseBytes(svc.Memory); err != nil {
+		return cfg, err
+	}
+
+	var vols []string
+	for _, v := range svc.Volumes {
+		vols = append(vols, s.volumeSpec(v))
+	}
+	if cfg.Mounts, err = container.ParseMounts(vols, svc.Tmpfs); err != nil {
+		return cfg, err
+	}
+	if network == "host" {
+		cfg.Ports = nil
+	}
+	for other := range s.File.Services {
+		cfg.ExtraHosts = append(cfg.ExtraHosts, other+":127.0.0.1")
+	}
+	sort.Strings(cfg.ExtraHosts)
+
+	data, _ := json.Marshal(cfg)
+	sum := sha256.Sum256(data)
+	cfg.Labels[labelHash] = hex.EncodeToString(sum[:8])
+	return cfg, nil
+}
+
+func (s *Stack) image(svc *project.Service, b *build.Builder) (*image.Image, error) {
+	if s.File.Images[svc.Image] != nil {
+		return b.Build(svc.Image)
+	}
+	return registry.Ensure(svc.Image, "missing", s.Out)
+}
+
+func (s *Stack) ports() ([]container.Port, error) {
+	var all []container.Port
+	names := make([]string, 0, len(s.File.Services))
+	for n := range s.File.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	seen := map[string]string{}
+	for _, n := range names {
+		ports, err := container.ParsePorts(s.File.Services[n].Ports, false, nil)
+		if err != nil {
+			return nil, fmt.Errorf("service %s: %w", n, err)
+		}
+		for _, p := range ports {
+			key := fmt.Sprintf("%d/%s", p.HostPort, p.Proto)
+			if prev, dup := seen[key]; dup {
+				return nil, fmt.Errorf("services %s and %s both publish %s", prev, n, key)
+			}
+			seen[key] = n
+		}
+		all = append(all, ports...)
+	}
+	return all, nil
+}

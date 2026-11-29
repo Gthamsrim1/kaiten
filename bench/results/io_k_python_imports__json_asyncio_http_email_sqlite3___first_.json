@@ -1,0 +1,35 @@
+{
+  "results": [
+    {
+      "command": "/home/gautham/kaiten/kaiten exec io sh -c 'python -c \"import json, asyncio, http.server, email.mime.text, sqlite3\"'",
+      "mean": 1.7650049838000001,
+      "stddev": 0.13861258155194958,
+      "median": 1.698855992,
+      "user": 1.2412146,
+      "system": 0.25510019999999994,
+      "min": 1.6652635820000001,
+      "max": 1.995147232,
+      "times": [
+        1.794116912,
+        1.6652635820000001,
+        1.698855992,
+        1.671641201,
+        1.995147232
+      ],
+      "memory_usage_byte": [
+        32735232,
+        32735232,
+        32735232,
+        32735232,
+        32735232
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

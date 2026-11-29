@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Gautham Sriram All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package shim
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/runtime"
+)
+
+func writeEtcFiles(c *container.Container, rootfs string) error {
+	ip := "127.0.1.1"
+	switch c.Config.Network {
+	case "pasta":
+		ip = hostIP()
+	case "pod":
+		ip = "127.0.0.1"
+	}
+	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" + ip + "\t" + c.Config.Hostname + "\n"
+	for _, h := range c.Config.ExtraHosts {
+		if name, addr, ok := strings.Cut(h, ":"); ok {
+			hosts += addr + "\t" + name + "\n"
+		}
+	}
+
+	files := map[string]string{
+		"hosts":       hosts,
+		"hostname":    c.Config.Hostname + "\n",
+		"resolv.conf": resolvConf(c, "/etc/resolv.conf"),
+	}
+	for name, content := range files {
+		src := container.Dir(c.ID, name)
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			return err
+		}
+		target := filepath.Join(rootfs, "etc", name)
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			os.Remove(target)
+		}
+		if err := bind(src, target, false); err != nil && !c.Config.ReadOnly {
+			return fmt.Errorf("/etc/%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func resolvConf(c *container.Container, hostFile string) string {
+	var servers, rest []string
+	if f, err := os.Open(hostFile); err == nil {
+		s := bufio.NewScanner(f)
+		for s.Scan() {
+			line := strings.TrimSpace(s.Text())
+			if addr, ok := strings.CutPrefix(line, "nameserver"); ok {
+				addr = strings.TrimSpace(addr)
+				if c.Config.Network != "host" && net.ParseIP(addr).IsLoopback() {
+					addr = runtime.DNSForward
+				}
+				servers = append(servers, addr)
+			} else if strings.HasPrefix(line, "search") || strings.HasPrefix(line, "options") {
+				rest = append(rest, line)
+			}
+		}
+		f.Close()
+	}
+	if len(c.Config.DNS) > 0 {
+		servers = c.Config.DNS
+	}
+	if len(servers) == 0 {
+		servers = []string{"8.8.8.8", "1.1.1.1"}
+	}
+
+	var b strings.Builder
+	seen := map[string]bool{}
+	for _, s := range servers {
+		if !seen[s] {
+			seen[s] = true
+			b.WriteString("nameserver " + s + "\n")
+		}
+	}
+	for _, l := range rest {
+		b.WriteString(l + "\n")
+	}
+	return b.String()
+}
+
+func hostIP() string {
+	conn, err := net.Dial("udp", "192.0.2.1:9")
+	if err != nil {
+		return "127.0.1.1"
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
+}

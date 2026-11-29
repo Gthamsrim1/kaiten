@@ -1,0 +1,35 @@
+{
+  "results": [
+    {
+      "command": "/home/gautham/kaiten/kaiten exec io sh -c 'dd if=/dev/zero of=/root/f bs=1M count=256 conv=fsync 2>/dev/null; rm /root/f'",
+      "mean": 0.1657926478,
+      "stddev": 0.008922708288443462,
+      "median": 0.163918807,
+      "user": 0.004158,
+      "system": 0.1605334,
+      "min": 0.156661821,
+      "max": 0.177200044,
+      "times": [
+        0.15847209,
+        0.177200044,
+        0.172710477,
+        0.163918807,
+        0.156661821
+      ],
+      "memory_usage_byte": [
+        13103104,
+        13103104,
+        13103104,
+        13103104,
+        13103104
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}
