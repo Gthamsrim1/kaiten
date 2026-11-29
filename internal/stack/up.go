@@ -209,7 +209,7 @@ func (s *Stack) waitReady(name string, c *container.Container, check string) err
 		if err == nil && code == 0 {
 			return nil
 		}
-		time.Sleep(time.Second)
+		time.Sleep(250 * time.Millisecond)
 	}
 	return fmt.Errorf("service %s was not ready after 2 minutes: %s", name, check)
 }

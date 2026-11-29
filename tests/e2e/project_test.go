@@ -81,6 +81,13 @@ CMD ["sh", "-c", "cat /artifact; echo $FINAL"]
 	if out := ok(t, "run", "--rm", "--network", "none", "e2edf:1"); out != "from-arg\nyes\n" {
 		t.Errorf("dockerfile image ran %q", out)
 	}
+	if r := k(t, "", "build", "-t", "e2edf:1", "--build-arg", "MSG=from-arg", dir); r.code != 0 || !strings.Contains(r.err, "[2/2] COPY --from=build /artifact /artifact") || !strings.Contains(r.err, "steps, 2 reused") {
+		t.Errorf("unchanged rebuild did not reuse the RUN and the COPY --from:\n%s", r.err)
+	}
+	k(t, "", "build", "-t", "e2edf:1", "--build-arg", "MSG=changed", dir)
+	if out := ok(t, "run", "--rm", "--network", "none", "e2edf:1"); out != "changed\nyes\n" {
+		t.Errorf("COPY --from reused a stale stage: %q", out)
+	}
 }
 
 func TestDockerfileCacheMount(t *testing.T) {

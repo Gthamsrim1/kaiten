@@ -14,7 +14,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,

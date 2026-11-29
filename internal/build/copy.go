@@ -6,6 +6,9 @@ package build
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -46,7 +49,34 @@ func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 	var entries []layer.Entry
 	var err error
 	if from != "" {
-		entries, err = b.copyFromImage(from, srcs, dst, toDir)
+		src, err := b.source(from)
+		if err != nil {
+			return false, err
+		}
+		key := copyKey(st, spec, src.ID)
+		if !b.NoCache {
+			if img, err := cacheGet(key); err == nil {
+				st.img = img
+				return true, nil
+			}
+		}
+		if entries, err = copyFromImage(src, from, srcs, dst, toDir); err != nil {
+			return false, err
+		}
+		if chown != "" {
+			uid, gid, err := resolveChown(st, chown)
+			if err != nil {
+				return false, err
+			}
+			for i := range entries {
+				entries[i].UID, entries[i].GID = uid, gid
+			}
+		}
+		existed, err := st.commitLayer(entries)
+		if err != nil {
+			return false, err
+		}
+		return existed, cachePut(key, st.img.ID)
 	} else {
 		entries, err = copyFromContext(ctx, srcs, dst, toDir)
 	}
@@ -65,17 +95,24 @@ func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 	return st.commitLayer(entries)
 }
 
-func (b *Builder) copyFromImage(from string, srcs []string, dst string, toDir bool) ([]layer.Entry, error) {
-	var img *image.Image
-	var err error
+func (b *Builder) source(from string) (*image.Image, error) {
 	if b.recipe(from) != nil {
-		img, err = b.nested(from)
-	} else {
-		img, err = b.pull(from)
+		return b.nested(from)
 	}
-	if err != nil {
-		return nil, err
+	return b.pull(from)
+}
+
+func copyKey(st *state, spec, source string) string {
+	var parent string
+	if st.img != nil {
+		parent = st.img.ID
 	}
+	data, _ := json.Marshal([]any{"copy", parent, source, spec, st.cfg})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func copyFromImage(img *image.Image, from string, srcs []string, dst string, toDir bool) ([]layer.Entry, error) {
 	tree, err := image.Tree(img)
 	if err != nil {
 		return nil, err
