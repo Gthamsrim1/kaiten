@@ -66,6 +66,19 @@ func (s *Stack) Up(noCache bool) error {
 		}
 		row.Info(s.File.Name)
 		row.Finish(progress.Done, "created")
+	} else if p, err := runtime.LoadPod(s.File.Name); err == nil {
+		why, err := runtime.RepairPod(p, ports)
+		if err != nil {
+			board.Add("pod", "").Finish(progress.Failed, "failed")
+			board.Done(false, "could not restart the network of "+s.File.Name)
+			board.Stop()
+			return fmt.Errorf("restart pod network: %w", err)
+		}
+		if why != "" {
+			row := board.Add("pod", "")
+			row.Info(s.File.Name)
+			row.Finish(progress.Done, why)
+		}
 	}
 	s.createVolumes(board, order)
 

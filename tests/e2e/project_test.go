@@ -5,11 +5,14 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -145,7 +148,7 @@ COPY --from=broken /etc/hostname /b
 `), 0o644)
 	start := time.Now()
 	r := k(t, "", "build", "--no-cache", dir)
-	if r.code == 0 || !strings.Contains(r.err, "exited with code 3") || !strings.Contains(r.err, "cancelled") {
+	if r.code == 0 || !strings.Contains(r.err, "exited with code 3") || !strings.Contains(r.err, "[slow 2/2] cancelled") {
 		t.Errorf("failure did not cancel the slow stage: %s", r.err)
 	}
 	if time.Since(start) > 30*time.Second {
@@ -172,6 +175,79 @@ COPY --from=deps /deps /deps
 	r := k(t, "", "build", "-t", "e2eshared:1", dir)
 	if r.code != 0 || !strings.Contains(r.err, "steps, 4 reused") {
 		t.Errorf("rebuild after --no-cache re-ran steps:\n%s", r.err)
+	}
+}
+
+func TestPodNetworkRepair(t *testing.T) {
+	setup(t)
+	if _, err := exec.LookPath("pasta"); err != nil {
+		t.Skip("pasta not installed")
+	}
+	dir := t.TempDir()
+	free := func() int {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().(*net.TCPAddr).Port
+	}
+	var lastDial error
+	reachable := func(port int) bool {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+		if err == nil {
+			c.Close()
+		}
+		lastDial = err
+		return err == nil || errors.Is(err, syscall.ECONNRESET)
+	}
+	write := func(port int) {
+		os.WriteFile(filepath.Join(dir, "kaiten.yml"), []byte(fmt.Sprintf(`name: e2enet
+services:
+  web:
+    image: %s
+    command: sleep 600
+    init: true
+    ports: ["127.0.0.1:%d:80"]
+`, image, port)), 0o644)
+	}
+	first, second := free(), free()
+	for second == first {
+		second = free()
+	}
+	write(first)
+	defer inDir(t, dir, "down")
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 || !reachable(first) {
+		t.Fatalf("up: %s\ndial: %v", r.err, lastDial)
+	}
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("KAITEN_ROOT"), "pods", "e2enet.pasta.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := strings.TrimSpace(string(data))
+	exec.Command("kill", pid).Run()
+	eventually(t, "pasta to exit", func() bool {
+		stat, err := os.ReadFile("/proc/" + pid + "/stat")
+		if err != nil {
+			return true
+		}
+		i := strings.LastIndexByte(string(stat), ')')
+		return i > 0 && i+2 < len(stat) && (stat[i+2] == 'Z' || stat[i+2] == 'X')
+	})
+	if reachable(first) {
+		t.Fatal("port still forwarded after pasta exited")
+	}
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 || !strings.Contains(r.err, "pod  network restarted") || !reachable(first) {
+		t.Errorf("up did not restart a dead pod network: %s\ndial: %v", r.err, lastDial)
+	}
+
+	write(second)
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 || !strings.Contains(r.err, "pod  ports updated") || !reachable(second) || reachable(first) {
+		t.Errorf("up did not move the forwarded port: %s\ndial: %v", r.err, lastDial)
+	}
+	if r := inDir(t, dir, "up", "-d"); strings.Contains(r.err, "pod  ") {
+		t.Errorf("unchanged up touched the pod: %s", r.err)
 	}
 }
 

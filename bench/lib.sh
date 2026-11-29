@@ -5,6 +5,8 @@ BENCH_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$BENCH_DIR/.." && pwd)
 K=${KAITEN:-$REPO/kaiten}
 export KAITEN_ROOT=${KAITEN_ROOT:-$HOME/.cache/kaiten-bench}
+export TMPDIR=${BENCH_TMP:-$HOME/.cache/kaiten-bench-tmp}
+mkdir -p "$TMPDIR"
 OUT=${BENCH_OUT:-$BENCH_DIR/results}
 RUNS=${RUNS:-10}
 mkdir -p "$OUT"
@@ -88,6 +90,11 @@ tree_pids() {
 		}' | tr '\n' ' '
 }
 
-kaiten_shims() { pgrep -u "$(id -u)" -f -- "__shim " || true; }
+kaiten_shims() {
+	pgrep -a -u "$(id -u)" -f -- "__shim " | while read -r pid _ _ id _; do
+		[ -d "$KAITEN_ROOT/containers/$id" ] && echo "$pid"
+	done
+	true
+}
 
 cleanup_kaiten() { k ps -aq | xargs -r "$K" rm -f >/dev/null 2>&1 || true; }

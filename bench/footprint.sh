@@ -33,6 +33,9 @@ if have_docker; then
 fi
 echo
 
+k pull alpine >/dev/null 2>&1
+have_docker && docker pull -q alpine >/dev/null 2>&1
+
 k run -d --name fp1 --network none alpine sleep 600 >/dev/null
 sleep 1
 shim=$(kaiten_shims)

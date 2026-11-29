@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-ROOT=${ROOT:-/tmp/kaiten-bench}
+ROOT=${ROOT:-$HOME/.cache/kaiten-dataset}
 FILES=${FILES:-5000}
 SIZE_MB=${SIZE_MB:-1}
 

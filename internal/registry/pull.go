@@ -95,7 +95,11 @@ func Pull(name string, out io.Writer) (*image.Image, error) {
 	}
 	st := cas.Counters().Since(before)
 	fetched := v.Fetched()
-	summary := fmt.Sprintf("%s · %d layers · %s fetched · %s new on disk", ref.Name(), len(img.Layers), progress.Human(fetched), progress.Human(st.Written))
+	layers := "layers"
+	if len(img.Layers) == 1 {
+		layers = "layer"
+	}
+	summary := fmt.Sprintf("%s · %d %s · %s fetched · %s new on disk", ref.Name(), len(img.Layers), layers, progress.Human(fetched), progress.Human(st.Written))
 	extra := []string{}
 	if st.Reused > 0 {
 		extra = append(extra, fmt.Sprintf("   %s was already stored and reused (%d chunks)", progress.Human(st.ReusedBytes), st.Reused))

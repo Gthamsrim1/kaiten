@@ -9,6 +9,10 @@ trap 'rm -rf "$KAITEN_ROOT"' EXIT
 if have_docker && [ "${DOCKER_COLD_PULL:-0}" = 1 ]; then
 	docker rmi "${IMAGES[@]}" >/dev/null 2>&1 || true
 fi
+pulled=()
+have_docker && trap 'rm -rf "$KAITEN_ROOT"; [ ${#pulled[@]} -gt 0 ] && docker rmi "${pulled[@]}" >/dev/null 2>&1' EXIT
+dbefore=0
+have_docker && dbefore=$(docker_images_mb)
 
 echo "## Cold pull (network-bound; one run each)"
 echo
@@ -20,23 +24,29 @@ for img in "${IMAGES[@]}"; do
 	a=$(ms_of "$K" pull "$img")
 	kt=$((kt + a))
 	d="n/a"
-	if have_docker && [ "${DOCKER_COLD_PULL:-0}" = 1 ]; then
-		d=$(ms_of docker pull "$img")
-		dt=$((dt + d))
-		d=$(awk -v m="$d" 'BEGIN{printf "%.1f", m/1000}')
+	if have_docker; then
+		if docker image inspect "$img" >/dev/null 2>&1; then
+			d="already present"
+		else
+			d=$(ms_of docker pull -q "$img")
+			pulled+=("$img")
+			dt=$((dt + d))
+			d=$(awk -v m="$d" 'BEGIN{printf "%.1f", m/1000}')
+		fi
 	fi
 	echo "| $img | $(awk -v m="$a" 'BEGIN{printf "%.1f", m/1000}') | $d | $(dir_mb "$KAITEN_ROOT") |"
 done
 echo "| **total** | $(awk -v m="$kt" 'BEGIN{printf "%.1f", m/1000}') | $( [ "$dt" -gt 0 ] && awk -v m="$dt" 'BEGIN{printf "%.1f", m/1000}' || echo n/a) | |"
 echo
 
-logical=$("$K" image ls | awk 'NR>1 {print $NF}' | python3 -c '
-import re, sys
+logical=$(python3 -c '
+import glob, json, os, sys
 t = 0
-for s in sys.stdin:
-    m = re.match(r"([\d.]+)([kMG]?B)", s.strip())
-    t += float(m.group(1)) * {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9}[m.group(2)]
-print("%.1f" % (t / 1048576))')
+for f in glob.glob(os.path.join(sys.argv[1], "images", "*.json")):
+    d = json.load(open(f))
+    if not d.get("Intermediate"):
+        t += d.get("Size", 0)
+print("%.1f" % (t / 1048576))' "$KAITEN_ROOT")
 echo "## Disk usage for all ${#IMAGES[@]} images"
 echo
 echo "| | MB |"
@@ -46,7 +56,7 @@ echo "| kaiten on disk (apparent bytes) | $(dir_mb "$KAITEN_ROOT") |"
 echo "| kaiten on disk (allocated blocks) | $(dir_alloc_mb "$KAITEN_ROOT") |"
 echo "| kaiten chunk objects | $(dir_mb "$KAITEN_ROOT/objects") |"
 echo "| kaiten layer + image metadata | $(awk -v a="$(dir_mb "$KAITEN_ROOT/layers")" -v b="$(dir_mb "$KAITEN_ROOT/images")" 'BEGIN{printf "%.1f", a+b}') |"
-have_docker && echo "| docker (\`docker system df\`, shared layers counted once) | $(docker_images_mb) |"
+have_docker && echo "| docker, added by these pulls (\`docker system df\`, shared layers counted once) | $(awk -v a="$(docker_images_mb)" -v b="$dbefore" 'BEGIN{printf "%.1f", a-b}') |"
 echo
 echo "Chunk objects: $(find "$KAITEN_ROOT/objects" -type f | wc -l), layers: $(ls "$KAITEN_ROOT/layers" | wc -l)"
 echo

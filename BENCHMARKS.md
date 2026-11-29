@@ -13,6 +13,12 @@ All benchmarks were collected on a development build of Kaiten.
 
 ---
 
+# Prototype measurements (v0.1)
+
+The import, deduplication and lazy-loading figures in this section come from the
+v0.1 prototype and have not been re-run. The current numbers are in
+[Kaiten vs Docker](#kaiten-vs-docker-v032) below.
+
 # Import Performance
 
 ## Alpine Linux Root Filesystem
@@ -78,77 +84,85 @@ time sudo ./kaiten run /bin/true
 find kaiten-data/objects -type f | wc -l
 ```
 ---
-# Kaiten vs Docker (v0.2.0)
+# Kaiten vs Docker (v0.3.2)
 
-Same machine: Kali Linux, kernel 7.1, 16 CPUs, ext4, Docker 28 with containerd and BuildKit. Every number below comes from `bench/run_all.sh`; raw results are in `bench/results/`. Docker's `exec` baseline is about 170 ms and kaiten's is about 8 ms, and the in-container I/O times below include it.
+Same machine for both engines: Kali Linux, kernel 7.1, 16 CPUs, Go 1.26, Docker 28.5 with containerd and BuildKit, pasta networking and `newuidmap` installed. Every number comes from `bench/run_all.sh`; raw results are in `bench/results/`.
 
-kaiten ran without `uidmap` and `passt` installed: root-only id mapping and host or `none` networking. pasta networking and port publishing are not benchmarked.
+**Both stores are on the same ext4 disk.** kaiten's store, temporary stores, build contexts and datasets live under `~/.cache`, and Docker's under `/var/lib/docker`.
+
+> **Correction.** Figures published for v0.2.0–v0.3.1 were measured with kaiten's store and temporary files in `/tmp`, which is tmpfs (RAM) on the test machine, while Docker's store was on ext4. That favoured kaiten in disk-heavy tests. Memory figures could also include unrelated kaiten containers running on the machine. All numbers below except the image pull times were re-measured with both engines on ext4 and only the benchmark's own processes counted.
+
+Docker's `exec` baseline is about 160 ms and kaiten's about 8 ms; the in-container I/O times include it.
 
 ## Summary
 
 | | kaiten | Docker |
 |---|---:|---:|
-| Install size | **8.9 MB** | 264.7 MB |
-| Idle memory (no containers) | **0** | 117.7 MB |
-| 6 common alpine images on disk | **281 MB** | 743 MB |
-| `run --rm alpine true` | **73 ms** | 261 ms |
-| `exec` / `ps` / `inspect` | **8 / 5 / 9 ms** | 174 / 80 / 84 ms |
-| Rebuild after a source change | **59 ms** | 508 ms |
-| One-line change to a 200 MB file | **0.2 MB** stored | 200.3 MB |
-| `up -d` of 5 services / `down` | **444 / 274 ms** | 1435 / 1583 ms |
-| `run node -e 0` (124 MB binary, cold) | 684 ms | **328 ms** |
+| Install size | **9.1 MB** | 264.7 MB |
+| Idle memory (no containers) | **0** | 249.9 MB |
+| `run --rm alpine true` | **86 ms** | 265 ms |
+| `exec` / `ps` / `inspect` | **10 / 6 / 10 ms** | 150 / 67 / 92 ms |
+| Rebuild after a source change | **59–85 ms** | 481–545 ms |
+| One-line change to a 200 MB file | **0.1 MB** stored | 200 MB |
+| 6 common alpine images on disk | **283 MB** | 657 MB |
+| `up -d` of 5 services / `down` | **281 / 130 ms** | 1419 / 1715 ms |
+| `run node -e 0` (124 MB binary, cold) | 733 ms | **333 ms** |
+| `commit` of 50 MB | 436 ms | **298 ms** |
 
-Where Docker wins is the first read of a large file in a fresh container. Docker's layers are plain files already in the page cache, while kaiten decompresses chunks through FUSE on the first read; reads after that come from the page cache on both.
+Docker wins on the first read of a large file in a fresh container. Its layers are plain files already in the page cache, while kaiten decompresses chunks through FUSE on the first read; reads after that come from the page cache for both.
 
 ## Footprint
 
 | | kaiten | Docker |
 |---|---:|---:|
-| Binaries | 8.9 MB (one file) | 264.7 MB (docker, dockerd, containerd, shim, runc, proxy, init, ctr, buildx) |
-| Daemons, idle | none | 117.7 MB RSS |
-| One idle container: runtime process | 17.3 MB RSS / 15.7 MB PSS (shim + FUSE image server) | 19.0 MB (containerd-shim) |
-| 10 containers: start all | **894 ms** | 3030 ms |
-| 10 containers: runtime memory | **93.6 MB** PSS | 184.3 MB, plus 126.5 MB of daemons |
-| 10 containers: `rm -f` all | 526 ms | **200 ms** |
+| Binaries | 9.1 MB (one file) | 264.7 MB (docker, dockerd, containerd, shim, runc, proxy, init, ctr, buildx) |
+| Daemons, idle | none | 249.9 MB RSS |
+| One idle container: runtime process | 28.2 MB RSS / 26.6 MB PSS (shim + FUSE image server) | 20.8 MB (containerd-shim), daemons grew 0.6 MB |
+| 10 containers: start all | **823 ms** | 2223 ms |
+| 10 containers: runtime memory | **152.3 MB** PSS | 203.3 MB, plus 256.3 MB of daemons |
+| 10 containers: `rm -f` all | 533 ms | **184 ms** |
 
 ## Images: pull and disk
 
-alpine, nginx:alpine, python:3-alpine, redis:alpine, postgres:16-alpine and node:22-alpine, cold for both engines.
+alpine, nginx:alpine, python:3-alpine, redis:alpine, postgres:16-alpine and node:22-alpine, cold for both engines, pulled alternately image by image.
 
 | | kaiten | Docker |
 |---|---:|---:|
-| Pull all six (network-bound; two runs) | **55 s / 134 s** | 88 s / 158 s |
-| On disk, apparent / allocated | **249 / 281 MB** | 657 / 743 MB (`docker system df`) |
-| `rmi` all + garbage collection | 211 ms, 0 bytes left | |
+| On disk, apparent / allocated | **249 / 283 MB** | 657 MB (`docker system df`) |
+| `rmi` all + garbage collection | 395 ms, 0 bytes left | |
+| Pull all six (network-bound; two runs, v0.2.0) | **55 s / 134 s** | 88 s / 158 s |
 
-All six images uncompress to 689 MB. kaiten stores them in 36% of that, through chunk-level deduplication across images plus zstd. Layer and image metadata are 0.8 MB.
+All six images uncompress to 689 MB. kaiten stores them in 36% of that, through chunk-level deduplication across images plus zstd; layer and image metadata are 0.8 MB.
+
+The pull times are from the v0.2.0 measurement, when kaiten's store was in `/tmp` (tmpfs). Pulls are bound by the network rather than the disk, so that matters little here. A re-run for v0.3.2 happened on a slow, unstable connection and measured mostly the network (406 s vs 564 s, with a 119 s stall on kaiten's alpine pull and a 376 s stall on Docker's node:22-alpine pull), so it is not used.
 
 ## Container lifecycle (ms, mean ± stddev of 10)
 
 | | kaiten | Docker |
 |---|---:|---:|
-| `run --rm alpine true` | **73 ± 8** | 261 ± 10 |
-| `run --rm --init alpine echo hi` | **83 ± 23** | 290 ± 34 |
-| `run --rm python:3-alpine python -c pass` | **230 ± 51** | 365 ± 78 |
-| `run --rm node:22-alpine node -e 0` | 684 ± 161 | **328 ± 41** |
-| `create` / `start -a` / `rm` (median) | **8 / 68 / 8** | 88 / 249 / 78 |
-| `exec true` | **8.4** | 174 |
-| `ps -a`, `inspect`, `logs`, `images` | **5–9** | 80–91 |
-| `stop` (with --init), `pause`+`unpause` | **59, 14** | 137, 182 |
+| `run --rm alpine true` | **86 ± 18** | 265 ± 21 |
+| `run --rm --init alpine echo hi` | **78 ± 11** | 264 ± 16 |
+| `run --rm python:3-alpine python -c pass` | **212 ± 15** | 326 ± 33 |
+| `run --rm node:22-alpine node -e 0` | 733 ± 78 | **333 ± 43** |
+| `create` / `start -a` / `rm` (median) | **7.5 / 84 / 8** | 91 / 248 / 77 |
+| `exec true` | **9.5** | 150 |
+| `ps -a`, `inspect`, `logs` | **6–10** | 67–92 |
+| `images` | **32** | 95 |
+| `stop` (with --init), `pause`+`unpause` | **60, 13** | 124, 176 |
 
 ## Filesystem inside a container (ms, mean of 5, including exec)
 
 | | kaiten | Docker |
 |---|---:|---:|
-| Read 124 MB binary, first in a fresh container | 367 | **172** |
-| Read it again | **17** | 156 |
-| `node -e 0`, first in a fresh container | 585 | **254** |
-| Python stdlib imports, first / again | 1765 / **265** | **1572** / 374 |
-| `find /`, first / again | **149 / 56** | 221 / 174 |
-| `ls -lR /usr` | **92** | 184 |
-| Write 256 MB + fsync | **166** | 382 |
-| Create + delete 2000 files | **61** | 289 |
-| Copy-up: append 1 byte to a 124 MB file | **311** | 388 |
+| Read 124 MB binary, first in a fresh container | 331 | **160** |
+| Read it again | **16** | 150 |
+| `node -e 0`, first in a fresh container | 560 | **181** |
+| Python stdlib imports, first / again | 1853 / **224** | **1565** / 388 |
+| `find /`, first / again | **110 / 94** | 222 / 171 |
+| `ls -lR /usr` | **58** | 188 |
+| Write 256 MB + fsync | **238** | 400 |
+| Create + delete 2000 files | **160** | 275 |
+| Copy-up: append 1 byte to a 124 MB file | 354 | **256** |
 
 ## Builds (ms, one run each)
 
@@ -156,35 +170,35 @@ The same Python app, 200 source files plus an 8 MB asset, built three ways.
 
 | | kaiten.yml | kaiten (Dockerfile) | docker build |
 |---|---:|---:|---:|
-| Cold | 5855 | 7074 | 6567 |
-| Rebuild, nothing changed | **54** | **55** | 394 |
-| Rebuild, app.py changed | **59** | **57** | 421 |
-| Rebuild, one of 200 sources changed | **59** | **61** | 508 |
-| Rebuild, dependency added (pip reruns) | **5656** | 6043 | 5726 |
+| Cold | 7170 | 6520 | 6779 |
+| Rebuild, nothing changed | **64** | **61** | 374 |
+| Rebuild, app.py changed | **70** | **59** | 545 |
+| Rebuild, one of 200 sources changed | **85** | **61** | 481 |
+| Rebuild, dependency added (pip reruns) | 7002 | 6460 | **6142** |
 
-Steps that run `pip` are bound by the network and Python, so all three are within noise there. kaiten pays about 0.4 s per `run` step for cold FUSE reads of the toolchain. After all builds, kaiten's whole store was 119 MB; Docker reported 776 MB of images plus 654 MB of build cache.
+Steps that run `pip` are bound by the network and Python, so all three are within noise there. After all builds, kaiten's whole store was 110 MB; Docker reported 247 MB of images plus 8.4 MB of build cache.
 
 ## Deduplication: changing a 200 MB file
 
 | | kaiten | Docker |
 |---|---:|---:|
-| Create the file | 205.2 MB | 199.7 MB |
-| Append one line | **0.2 MB** | 200.3 MB |
-| Overwrite 16 bytes in the middle | **0.3 MB** | 200.3 MB |
-| `run --rm true` on alpine / on the 200 MB image | **67 / 80 ms** | 298 / 256 ms |
+| Create the file | 205.5 MB | 200.0 MB |
+| Append one line | **0.1 MB** | 200.0 MB |
+| Overwrite 16 bytes in the middle | **0.3 MB** | 200.0 MB |
+| `run --rm true` on alpine / on the 200 MB image | **75 / 86 ms** | 253 / 265 ms |
 
-Docker copies the whole changed file into a new layer. kaiten stores only the chunks that differ, and startup does not depend on image size for either engine.
+Docker copies the whole changed file into a new layer; kaiten stores only the chunks that differ. Startup does not depend on image size for either engine.
 
 ## Transfer (python:3-alpine)
 
 | | kaiten | Docker |
 |---|---:|---:|
-| `commit` (50 MB of changes) | 290 | 289 |
-| `save` (53.5 MB archive, both) | **459** | 519 |
-| `load`, image already present | **17** | 133 |
-| `push` to a local registry | **1802** | 3175 |
-| `push` again | **35** | 81 |
-| `pull` back what was pushed | 20 | |
+| `commit` (50 MB of changes) | 436 | **298** |
+| `save` (53.5 MB archive, both) | **497** | 1430 |
+| `load`, image already present | **121** | 289 |
+| `push` to a local registry | **1764** | 3829 |
+| `push` again | **21** | 84 |
+| `pull` back what was pushed | 28 | |
 
 Archives are interchangeable: `docker load` accepts kaiten's, and `kaiten load` reads `docker save` output, including Docker 25+'s OCI-layout form.
 
@@ -192,27 +206,34 @@ Archives are interchangeable: `docker load` accepts kaiten's, and `kaiten load` 
 
 | | kaiten up/down | docker compose |
 |---|---:|---:|
-| `up -d` | **444 ms** | 1435 ms |
-| `up -d`, nothing changed | **11 ms** | 137 ms |
-| `down` | **274 ms** | 1583 ms |
-| Memory, settled (RSS) | 149 MB runtime + 161 MB containers | 90 MB runtime + 110 MB containers + 132 MB daemons |
+| `up -d` | **281 ms** | 1419 ms |
+| `up -d`, nothing changed | **17 ms** | 161 ms |
+| `down` | **130 ms** | 1715 ms |
+| Memory, settled (RSS) | 158 MB runtime + 157 MB containers | 86 MB runtime + 110 MB containers + 353 MB daemons |
 
-With `--init`, kaiten's pid 1 is a small Go process (about 1.7 MB private memory, 10 MB RSS mostly shared with the shim) where Docker uses tini. That accounts for most of the container-memory difference.
+kaiten's runtime memory includes the pod's pasta process, which provides the stack's network. With `--init`, kaiten's pid 1 is a small Go process where Docker uses tini, which accounts for most of the container-memory difference.
 
 ## Storage engine (Go microbenchmarks, approximate)
 
 | | throughput |
 |---|---:|
-| Content-defined chunking (streaming) | 164–231 MB/s |
-| Layer ingestion (tar → chunks, parallel compress + write) | 186 MB/s |
-| Chunk store put: compressible / random / duplicate | 563 / 332 / 874 MB/s |
-| Chunk read: cached / from disk (decompress) | 17 GB/s / 642 MB/s |
-| Cold FUSE read of one large file | 715–800 MB/s |
-| Merge 5 layers × 5000 entries | 8.3 ms |
+| Content-defined chunking (streaming) | 214 MB/s |
+| Layer ingestion (tar → chunks, parallel compress + write) | 183 MB/s |
+| Chunk store put: compressible / random / duplicate | 745 / 268 / 777 MB/s |
+| Chunk read: cached / from disk (decompress) | 13.5 GB/s / 666 MB/s |
+| Merge 5 layers × 5000 entries | 8.4 ms |
+
+## Import and lazy startup (300 × 1 MB random files)
+
+| | |
+|---|---:|
+| `kaiten import` of the 300 MB directory as an image | 1.40 s |
+| Chunks added by importing it a second time | 0 |
+| `run --rm true` on alpine / on the 300 MB image | 79 / 86 ms |
 
 ## What the benchmarks changed
 
-Running this suite turned up several performance problems, which were fixed before these numbers were taken:
+Running this suite during v0.2.0 development turned up several performance problems, which were fixed. These before/after pairs compare kaiten with itself under the same conditions; they were taken with the store in `/tmp`, so the absolute values differ from the tables above.
 
 | | before | after |
 |---|---:|---:|
@@ -242,3 +263,5 @@ bench/run_all.sh                          # everything; results in bench/results
 DOCKER_COLD_PULL=1 bench/run_all.sh pull  # cold docker pulls (removes those six images first)
 bench/run_all.sh io build                 # selected suites
 ```
+
+Temporary files go to `$BENCH_TMP` (default `~/.cache/kaiten-bench-tmp`). Keep it on the same filesystem as Docker's store.

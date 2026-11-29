@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -e
-ROOT=${ROOT:-/tmp/kaiten-bench}
+ROOT=${ROOT:-$HOME/.cache/kaiten-dataset}
 K=${KAITEN:-./kaiten}
 
 rm -rf kaiten-data

@@ -78,16 +78,17 @@ func (b *Builder) nested(name string) (*image.Image, error) {
 }
 
 func (b *Builder) fail(row *progress.Row, err error) {
-	if errors.Is(err, errCancelled) {
+	b.mu.Lock()
+	first := b.failed == nil && !errors.Is(err, errCancelled)
+	if first {
+		b.failed = row
+	}
+	b.mu.Unlock()
+	if !first {
 		row.Finish(progress.Failed, "cancelled")
 		return
 	}
 	row.Finish(progress.Failed, err.Error())
-	b.mu.Lock()
-	if b.failed == nil {
-		b.failed = row
-	}
-	b.mu.Unlock()
 }
 
 func (b *Builder) stage(name string) (*image.Image, error) {

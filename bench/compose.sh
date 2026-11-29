@@ -63,7 +63,7 @@ echo "| up -d again (nothing changed) | $a | $b |"
 
 kup
 sleep 12
-shims=$(kaiten_shims | tr '\n' ' ')
+shims="$(kaiten_shims | tr '\n' ' ') $(cat "$KAITEN_ROOT/pods/benchstack.pasta.pid" 2>/dev/null)"
 inits=$("$K" ps -q | while read -r id; do "$K" inspect "$id" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["State"]["Pid"])'; done | tr '\n' ' ')
 apps=$(tree_pids $inits)
 kmem="$(rss_mb $shims) MB runtime + $(rss_mb $apps) MB containers (PSS: $(pss_mb $shims) + $(pss_mb $apps))"

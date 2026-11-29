@@ -1,20 +1,20 @@
 # io
 
-_2026-11-29T10:57Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.2.0_
+_2026-11-29T16:11Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.3.2_
 
 ## Inside a container (ms, mean ± stddev of 5)
 
 | operation | kaiten | docker |
 |---|---:|---:|
-| exec baseline (true) | 8.0 ± 0.2 | 180.7 ± 47.6 |
-| read 124 MB binary, first time | 367.0 ± 68.7 | 171.5 ± 17.7 |
-| read 124 MB binary, again | 17.4 ± 1.2 | 155.6 ± 9.1 |
-| node -e 0, first in container | 584.5 ± 70.9 | 254.4 ± 62.3 |
-| python imports (json asyncio http email sqlite3), first | 1765.0 ± 138.6 | 1571.6 ± 191.9 |
-| python imports, again | 265.1 ± 35.5 | 373.8 ± 45.5 |
-| find / (metadata walk), first | 148.7 ± 69.8 | 220.7 ± 64.2 |
-| find / (metadata walk), again | 55.8 ± 3.5 | 173.9 ± 13.1 |
-| ls -lR /usr (stat every file) | 91.8 ± 39.4 | 184.2 ± 15.0 |
-| write 256 MB + fsync (overlay upper) | 165.8 ± 8.9 | 381.6 ± 36.9 |
-| create + delete 2000 small files | 60.5 ± 2.7 | 288.7 ± 35.5 |
-| copy-up: append 1 byte to 124 MB file | 311.2 ± 26.9 | 388.3 ± 338.1 |
+| exec baseline (true) | 7.7 ± 0.4 | 163.9 ± 48.2 |
+| read 124 MB binary, first time | 330.9 ± 5.2 | 160.1 ± 24.5 |
+| read 124 MB binary, again | 15.5 ± 0.4 | 149.6 ± 6.6 |
+| node -e 0, first in container | 560.1 ± 64.7 | 181.2 ± 6.3 |
+| python imports (json asyncio http email sqlite3), first | 1853.1 ± 170.8 | 1565.0 ± 139.9 |
+| python imports, again | 224.1 ± 4.9 | 388.2 ± 68.1 |
+| find / (metadata walk), first | 110.3 ± 6.3 | 221.8 ± 44.4 |
+| find / (metadata walk), again | 93.6 ± 28.3 | 170.6 ± 15.5 |
+| ls -lR /usr (stat every file) | 58.4 ± 2.3 | 187.9 ± 44.0 |
+| write 256 MB + fsync (overlay upper) | 237.5 ± 36.9 | 400.0 ± 52.1 |
+| create + delete 2000 small files | 160.3 ± 29.2 | 275.2 ± 8.0 |
+| copy-up: append 1 byte to 124 MB file | 354.4 ± 36.6 | 256.3 ± 30.1 |

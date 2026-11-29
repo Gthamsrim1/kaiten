@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -76,18 +77,63 @@ func RemovePod(name string) {
 	if p, err := LoadPod(name); err == nil {
 		syscall.Kill(p.Pid, syscall.SIGTERM)
 	}
-	if data, err := os.ReadFile(pastaPidPath(name)); err == nil {
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
-			if cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); strings.HasPrefix(string(cmdline), "pasta") {
-				syscall.Kill(pid, syscall.SIGTERM)
-				for i := 0; i < 50 && syscall.Kill(pid, 0) == nil; i++ {
-					time.Sleep(20 * time.Millisecond)
-				}
-			}
-		}
-		os.Remove(pastaPidPath(name))
-	}
+	stopPasta(name)
 	os.Remove(podPath(name))
+}
+
+func pastaPid(name string) int {
+	data, err := os.ReadFile(pastaPidPath(name))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	if comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); !strings.HasPrefix(string(comm), "pasta") {
+		return 0
+	}
+	if exited(pid) {
+		return 0
+	}
+	return pid
+}
+
+func exited(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return true
+	}
+	i := strings.LastIndexByte(string(stat), ')')
+	return i < 0 || i+2 >= len(stat) || stat[i+2] == 'Z' || stat[i+2] == 'X'
+}
+
+func stopPasta(name string) {
+	if pid := pastaPid(name); pid > 0 {
+		syscall.Kill(pid, syscall.SIGTERM)
+		for i := 0; i < 50 && !exited(pid); i++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	os.Remove(pastaPidPath(name))
+}
+
+func RepairPod(p *Pod, ports []container.Port) (string, error) {
+	why := ""
+	switch {
+	case pastaPid(p.Name) == 0:
+		why = "network restarted"
+	case !slices.Equal(p.Ports, ports):
+		why = "ports updated"
+	default:
+		return "", nil
+	}
+	stopPasta(p.Name)
+	if err := StartPasta(p.Pid, ports, true, pastaPidPath(p.Name)); err != nil {
+		return "", err
+	}
+	p.Ports = ports
+	return why, home.WriteJSON(podPath(p.Name), p)
 }
 
 func PodMain() error {

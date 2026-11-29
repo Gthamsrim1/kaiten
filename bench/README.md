@@ -23,7 +23,10 @@ DOCKER_COLD_PULL=1 bench/run_all.sh pull   # also `docker rmi` the pull images f
 ```
 
 kaiten uses `$KAITEN_ROOT` (default `~/.cache/kaiten-bench`), never your real
-store. `RUNS` sets hyperfine runs (default 10).
+store. `RUNS` sets hyperfine runs (default 10). Temporary stores, build
+contexts and datasets go to `$BENCH_TMP` (default `~/.cache/kaiten-bench-tmp`)
+rather than `/tmp`, because `/tmp` is often tmpfs while Docker's store is on
+disk; keep both on the same filesystem for a fair comparison.
 
 | suite | measures |
 |---|---|

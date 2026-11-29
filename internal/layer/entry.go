@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
+	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/store"
 )
 
@@ -51,11 +52,7 @@ func Save(path string, entries []Entry) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, cas.Compress(buf.Bytes()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return home.WriteFile(path, cas.Compress(buf.Bytes()), 0o644)
 }
 
 func Load(path string) ([]Entry, error) {
