@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 	"github.com/Gthamsrim1/kaiten/internal/project"
@@ -26,6 +27,7 @@ type Builder struct {
 	NoCache bool
 	Out     io.Writer
 	built   map[string]*image.Image
+	depth   int
 }
 
 type state struct {
@@ -37,6 +39,15 @@ func (b *Builder) Build(name string) (*image.Image, error) {
 	if img, ok := b.built[name]; ok {
 		return img, nil
 	}
+	if b.depth == 0 {
+		unlock, err := home.RLock("store")
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+	b.depth++
+	defer func() { b.depth-- }()
 	if b.built == nil {
 		b.built = map[string]*image.Image{}
 	}
