@@ -181,7 +181,7 @@ func TestDetachedLifecycle(t *testing.T) {
 	}
 
 	ok(t, "stop", "-t", "5", "life")
-	if !strings.Contains(ok(t, "ps", "-a"), "Exited") {
+	if !strings.Contains(ok(t, "ps", "-a"), "exited") {
 		t.Error("stopped container not shown as exited")
 	}
 	ok(t, "start", "life")
@@ -201,7 +201,7 @@ func TestRestartPolicy(t *testing.T) {
 	ok(t, "run", "-d", "--name", "flaky", "--network", "none", "--restart", "on-failure:2", image, "sh", "-c", "echo attempt; exit 3")
 	defer k(t, "", "rm", "-f", "flaky")
 	eventually(t, "restarts to finish", func() bool {
-		return strings.Contains(ok(t, "ps", "-a"), "Exited (3)") && strings.Count(ok(t, "logs", "flaky"), "attempt") == 3
+		return strings.Contains(ok(t, "ps", "-a"), "exited 3") && strings.Count(ok(t, "logs", "flaky"), "attempt") == 3
 	})
 	if n := strings.Count(ok(t, "logs", "flaky"), "attempt"); n != 3 {
 		t.Errorf("ran %d times, want 3", n)
@@ -228,7 +228,7 @@ func TestStopWhileRestarting(t *testing.T) {
 	defer k(t, "", "rm", "-f", "loop")
 	eventually(t, "a restart", func() bool { return strings.Contains(ok(t, "ps"), "loop") })
 	ok(t, "stop", "-t", "2", "loop")
-	if out := ok(t, "ps", "-a"); !strings.Contains(out, "Exited") || strings.Contains(out, "Restarting") {
+	if out := ok(t, "ps", "-a"); !strings.Contains(out, "exited") || strings.Contains(out, "restarting") {
 		t.Errorf("after stop: %s", out)
 	}
 	ok(t, "rm", "loop")

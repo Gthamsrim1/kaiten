@@ -14,7 +14,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
-const version = "0.2.2"
+const version = "0.3.0"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -99,37 +99,17 @@ func lookPathOK(name string) bool {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Usage: kaiten COMMAND [OPTIONS]
+	fmt.Fprint(os.Stderr, accent(banner)+`
+  run a container                kaiten run [-d] [-p 8080:80] IMAGE [CMD]
+  bring up a kaiten.yml project  kaiten up [-d]  ·  kaiten down [-v]
 
-A daemonless, rootless container engine for docker images.
+  containers   run  create  start  stop  restart  kill  rm  ps  logs  exec
+               inspect  wait  pause  unpause  top  stats  cp  rename  port
+  images       pull  push  images  rmi  tag  build  import  save  load  commit
+  projects     build  up  down                         (kaiten.yml or a Dockerfile)
+  system       volume  system df|prune|info  login  logout  vfs  version
 
-Containers:
-  run        Create and start a container      create   Create a container
-  start      Start containers                  stop     Stop containers
-  restart    Restart containers                kill     Signal containers
-  rm         Remove containers                 ps       List containers
-  logs       Show container output             exec     Run a command in a container
-  inspect    Show low-level details            wait     Wait for containers to exit
-  pause      Freeze containers                 unpause  Thaw containers
-  top        List container processes          stats    Show resource usage
-  cp         Copy files to/from a container    rename   Rename a container
-  port       List published ports
-
-Images:
-  pull       Pull an image                     images   List images
-  rmi        Remove images                     tag      Tag an image
-  import     Create an image from a rootfs     image    Manage images (ls, prune, ...)
-  push       Push an image to a registry       commit   Create an image from a container
-  save       Write images to a tar archive     load     Load images from a tar archive
-  login      Save registry credentials         logout   Remove registry credentials
-
-Projects (kaiten.yml):
-  build      Build images (or a Dockerfile)    up       Build and start services
-  down       Stop and remove services
-
-System:
-  volume     Manage volumes                    system   df, prune, info
-  vfs        Versioned KaitenFS repository     version  Show the version
+  kaiten COMMAND --help shows the options of a command.
 `)
 	os.Exit(1)
 }

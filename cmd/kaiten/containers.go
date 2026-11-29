@@ -8,84 +8,169 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
 func cmdPs(args []string) {
 	cmd := newCommand("ps", "[OPTIONS]")
-	all := cmd.bool("a,all", "show all containers (default shows just running)")
-	quiet := cmd.bool("q,quiet", "only display container IDs")
+	all := cmd.bool("a,all", "also show stopped containers")
+	quiet := cmd.bool("q,quiet", "only print container IDs")
 	cmd.parse(args)
 
 	list, err := container.List()
 	if err != nil {
 		fatal(err)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
-	if !*quiet {
-		fmt.Fprintln(w, "CONTAINER ID\tIMAGE\tCOMMAND\tCREATED\tSTATUS\tPORTS\tNAMES")
-	}
+	var shown []*container.Container
+	hidden := 0
 	for _, c := range list {
-		if !*all && c.State.Status != container.Running && c.State.Status != container.Paused && c.State.Status != container.Restarting {
+		if !*all && !alive(c) {
+			hidden++
 			continue
 		}
-		if *quiet {
-			fmt.Println(c.ShortID())
-			continue
-		}
-		command := strings.Join(c.Config.Cmd, " ")
-		if len(command) > 20 {
-			command = command[:19] + "…"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%q\t%s ago\t%s\t%s\t%s\n", c.ShortID(), c.Config.Image, command,
-			since(c.Created), status(c), ports(c), c.Name)
+		shown = append(shown, c)
 	}
-	w.Flush()
+	if *quiet {
+		for _, c := range shown {
+			fmt.Println(c.ShortID())
+		}
+		return
+	}
+	if len(shown) == 0 {
+		fmt.Println(dimmed("  nothing running · kaiten run IMAGE or kaiten up to start something"))
+		if hidden > 0 {
+			fmt.Println(dimmed(fmt.Sprintf("  %d stopped %s · kaiten ps -a to see %s", hidden, plural(hidden, "container", "containers"), plural(hidden, "it", "them"))))
+		}
+		return
+	}
+
+	groups := map[string][]*container.Container{}
+	var order []string
+	for _, c := range shown {
+		g := c.Config.Labels["kaiten.project"]
+		if _, ok := groups[g]; !ok {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], c)
+	}
+	sort.SliceStable(order, func(i, j int) bool { return order[i] != "" && (order[j] == "" || order[i] < order[j]) })
+
+	fmt.Println()
+	for _, g := range order {
+		cs := groups[g]
+		title := g
+		if title == "" {
+			title = "containers"
+		}
+		running := 0
+		for _, c := range cs {
+			if c.State.Status == container.Running {
+				running++
+			}
+		}
+		fmt.Printf("  %s  %s\n", accent(title), dimmed(fmt.Sprintf("%d of %d running", running, len(cs))))
+		var rows [][]string
+		for _, c := range cs {
+			rows = append(rows, []string{dot(c), c.Name, imageName(c), state(c), portList(c), memory(c)})
+		}
+		table("   ", rows)
+		fmt.Println()
+	}
+	if hidden > 0 {
+		fmt.Println(dimmed(fmt.Sprintf("  %d stopped %s hidden · kaiten ps -a shows %s", hidden, plural(hidden, "container", "containers"), plural(hidden, "it", "them"))))
+	}
 }
 
-func status(c *container.Container) string {
+func alive(c *container.Container) bool {
+	switch c.State.Status {
+	case container.Running, container.Paused, container.Restarting:
+		return true
+	}
+	return false
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func dot(c *container.Container) string {
+	switch c.State.Status {
+	case container.Running:
+		return good("●")
+	case container.Paused, container.Restarting:
+		return warn("◐")
+	case container.Exited:
+		if c.State.ExitCode != 0 {
+			return bad("✕")
+		}
+	}
+	return dimmed("○")
+}
+
+func state(c *container.Container) string {
 	s := c.State
 	switch s.Status {
 	case container.Running:
-		return "Up " + since(s.StartedAt)
+		return "up " + ago(s.StartedAt)
 	case container.Paused:
-		return "Up " + since(s.StartedAt) + " (Paused)"
-	case container.Exited:
-		return fmt.Sprintf("Exited (%d) %s ago", s.ExitCode, since(s.FinishedAt))
+		return warn("paused")
 	case container.Restarting:
-		return fmt.Sprintf("Restarting (%d) %s ago", s.ExitCode, since(s.FinishedAt))
+		return warn(fmt.Sprintf("restarting · exit %d", s.ExitCode))
+	case container.Exited:
+		if s.ExitCode != 0 {
+			return bad(fmt.Sprintf("exited %d", s.ExitCode)) + dimmed(" · "+ago(s.FinishedAt)+" ago")
+		}
+		return dimmed("exited · " + ago(s.FinishedAt) + " ago")
 	}
-	return "Created"
+	return dimmed("created")
 }
 
-func ports(c *container.Container) string {
+func imageName(c *container.Container) string {
+	if tags := image.TagsOf(c.Config.ImageID); len(tags) > 0 {
+		for _, t := range tags {
+			if strings.HasPrefix(t, c.Config.Image) {
+				return dimmed(t)
+			}
+		}
+		return dimmed(tags[0])
+	}
+	return dimmed(c.Config.Image)
+}
+
+func portList(c *container.Container) string {
 	var out []string
 	for _, p := range c.Config.Ports {
-		ip := p.HostIP
-		if ip == "" {
-			ip = "0.0.0.0"
+		host := p.HostIP
+		if host == "" {
+			host = "0.0.0.0"
 		}
-		out = append(out, fmt.Sprintf("%s:%d->%d/%s", ip, p.HostPort, p.ContainerPort, p.Proto))
+		spec := fmt.Sprintf("%s:%d → %d", host, p.HostPort, p.ContainerPort)
+		if p.Proto == "udp" {
+			spec += "/udp"
+		}
+		out = append(out, spec)
 	}
-	return strings.Join(out, ", ")
+	return cool(strings.Join(out, ", "))
 }
 
-func since(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%d seconds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%d minutes", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%d hours", int(d.Hours()))
+func memory(c *container.Container) string {
+	if c.State.Status != container.Running {
+		return ""
 	}
-	return fmt.Sprintf("%d days", int(d.Hours()/24))
+	if n := cgroupStat(c, "memory.current", ""); n > 0 {
+		return dimmed(progress.Human(n))
+	}
+	return ""
 }
 
 func eachContainer(names []string, fn func(c *container.Container) error) {

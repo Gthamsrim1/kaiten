@@ -31,11 +31,11 @@ func (b *Builder) buildDockerfile(name string, r *project.Recipe) (*image.Image,
 	last := stages[len(stages)-1]
 	for _, s := range stages[:len(stages)-1] {
 		s.Recipe.Context = r.Context
-		b.Recipes[s.Name] = s.Recipe
+		b.setRecipe(s.Name, s.Recipe)
 	}
 	last.Recipe.Context, last.Recipe.Tag = r.Context, r.Tag
-	b.Recipes[name] = last.Recipe
-	return b.nested(name)
+	b.setRecipe(name, last.Recipe)
+	return b.stage(name)
 }
 
 type Stage struct {
@@ -96,7 +96,11 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			names[strconv.Itoa(len(stages))] = key
 			stages = append(stages, &Stage{Name: key, Recipe: cur})
 		case "RUN":
-			cur.Steps = append(cur.Steps, project.Step{Run: subst(shellForm(rest))})
+			step, err := runStep(subst(rest))
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, n+1, err)
+			}
+			cur.Steps = append(cur.Steps, step)
 		case "COPY", "ADD":
 			spec := subst(rest)
 			if words := jsonArray(spec); words != nil {
@@ -169,6 +173,33 @@ func execForm(s string) []string {
 		return words
 	}
 	return []string{"/bin/sh", "-c", s}
+}
+
+func runStep(rest string) (project.Step, error) {
+	var step project.Step
+	for strings.HasPrefix(rest, "--") {
+		flag, after, _ := strings.Cut(rest, " ")
+		rest = strings.TrimSpace(after)
+		name, value, _ := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
+		if name != "mount" {
+			return step, fmt.Errorf("RUN --%s is not supported", name)
+		}
+		opts := map[string]string{"type": "bind"}
+		for _, kv := range strings.Split(value, ",") {
+			k, v, _ := strings.Cut(kv, "=")
+			opts[k] = v
+		}
+		target := opts["target"] + opts["dst"] + opts["destination"]
+		if opts["type"] != "cache" {
+			return step, fmt.Errorf("RUN --mount=type=%s is not supported, only type=cache", opts["type"])
+		}
+		if target == "" {
+			return step, fmt.Errorf("RUN --mount=type=cache needs a target")
+		}
+		step.Cache = append(step.Cache, target)
+	}
+	step.Run = shellForm(rest)
+	return step, nil
 }
 
 func shellForm(s string) string {

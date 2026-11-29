@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gthamsrim1/kaiten/internal/cas"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
@@ -48,34 +49,41 @@ func (s *Stack) Up(noCache bool) error {
 		}
 	}
 
-	board := progress.New(s.Out, progress.Compose, "Running")
-	defer board.Stop()
+	board := progress.New(s.Out, progress.Compose, "up "+s.File.Name)
+	start := time.Now()
 	network := "pod"
 	if _, err := exec.LookPath("pasta"); err != nil {
 		network = "host"
-		board.Printf("pasta not installed (apt install passt): services share the host network\n")
+		board.Printf("  pasta is not installed (apt install passt): services share the host network\n")
 	} else if _, err := runtime.LoadPod(s.File.Name); err != nil {
-		row := board.Add("Pod "+s.File.Name, "Creating")
-		row.Start("Creating")
+		row := board.Add("pod", "")
+		row.Start("creating")
 		if _, err := runtime.CreatePod(s.File.Name, ports, "pasta"); err != nil {
-			row.Finish(progress.Failed, "Error")
+			row.Finish(progress.Failed, "failed")
+			board.Done(false, "could not create the pod for "+s.File.Name)
+			board.Stop()
 			return fmt.Errorf("create pod: %w", err)
 		}
-		row.Finish(progress.Done, "Created")
+		row.Info(s.File.Name)
+		row.Finish(progress.Done, "created")
 	}
 	s.createVolumes(board, order)
 
 	rows := map[string]*progress.Row{}
 	for _, name := range order {
-		rows[name] = board.Add("Container "+s.File.Name+"-"+name, "")
+		rows[name] = board.Add(name, "")
 	}
 	existing := s.Containers()
 	for _, name := range order {
 		if err := s.upService(name, images[name], network, existing[name], rows[name]); err != nil {
-			rows[name].Finish(progress.Failed, "Error")
+			rows[name].Finish(progress.Failed, "failed")
+			board.Done(false, s.File.Name+" did not come up: "+err.Error())
+			board.Stop()
 			return err
 		}
 	}
+	board.Done(true, fmt.Sprintf("%s is up · %d services · %s", s.File.Name, len(order), progress.Seconds(time.Since(start))), s.endpoints(order)...)
+	board.Stop()
 	return nil
 }
 
@@ -86,37 +94,39 @@ func (s *Stack) upService(name string, img *image.Image, network string, c *cont
 		return fmt.Errorf("service %s: %w", name, err)
 	}
 	if c != nil && c.Config.Labels[labelHash] == cfg.Labels[labelHash] && c.State.Status == container.Running {
-		row.Finish(progress.Done, "Running")
+		row.Info(portInfo(cfg.Ports))
+		row.Finish(progress.Cached, "unchanged")
 		return nil
 	}
-	verb := "Created"
+	verb := "created"
 	if c != nil {
-		row.Start("Recreate")
+		row.Start("recreating")
 		runtime.Stop(c, 10*time.Second)
 		if err := runtime.Remove(container.Dir(c.ID)); err != nil {
 			return err
 		}
-		verb = "Recreated"
+		verb = "recreated"
 	} else {
-		row.Start("Creating")
+		row.Start("creating")
 	}
 	if c, err = container.New(s.File.Name+"-"+name, cfg); err != nil {
 		return err
 	}
 	row.Status(verb)
-	row.Status("Starting")
+	row.Info(portInfo(cfg.Ports))
+	row.Status("starting")
 	if _, err := runtime.Start(c, false); err != nil {
 		return fmt.Errorf("service %s: %w", name, err)
 	}
 	if svc.Ready == "" {
-		row.Finish(progress.Done, "Started")
+		row.Finish(progress.Done, "started")
 		return nil
 	}
-	row.Status("Waiting")
+	row.Status("waiting until ready")
 	if err := s.waitReady(name, c, svc.Ready); err != nil {
 		return err
 	}
-	row.Finish(progress.Done, "Healthy")
+	row.Finish(progress.Done, "ready")
 	return nil
 }
 
@@ -136,16 +146,33 @@ func (s *Stack) pullMissing(order []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	board := progress.New(s.Out, progress.Compose, "Pulling")
+	board := progress.New(s.Out, progress.Compose, "pull images for "+s.File.Name)
 	defer board.Stop()
+	before, start, failed := cas.Counters(), time.Now(), false
+	defer func() {
+		if failed {
+			return
+		}
+		st := cas.Counters().Since(before)
+		summary := fmt.Sprintf("pulled %d %s · %s fetched · %s new on disk · %s", len(missing), plural(len(missing), "image", "images"),
+			progress.Human(board.Fetched()), progress.Human(st.Written), progress.Seconds(time.Since(start)))
+		var extra []string
+		if st.ReusedBytes > 0 {
+			extra = append(extra, fmt.Sprintf("   %s was already stored and reused", progress.Human(st.ReusedBytes)))
+		}
+		board.Done(true, summary, extra...)
+	}()
 	for _, name := range missing {
-		row := board.Add(name, "Pulling")
-		row.Start("Pulling")
+		row := board.Add(name, "")
+		row.Info(s.File.Services[name].Image)
+		row.Start("pulling")
 		if _, _, _, err := registry.PullWith(s.File.Services[name].Image, progress.NestedPull(board)); err != nil {
-			row.Finish(progress.Failed, "Error")
+			row.Finish(progress.Failed, "failed")
+			failed = true
+			board.Done(false, "could not pull "+s.File.Services[name].Image)
 			return fmt.Errorf("service %s: %w", name, err)
 		}
-		row.Finish(progress.Done, "Pulled")
+		row.Finish(progress.Done, "pulled")
 	}
 	return nil
 }
@@ -161,7 +188,9 @@ func (s *Stack) createVolumes(board *progress.Board, order []string) {
 				continue
 			}
 			os.MkdirAll(container.VolumeDir(src), 0o755)
-			board.Add(fmt.Sprintf("Volume %q", src), "Created").Finish(progress.Done, "Created")
+			v := board.Add("volume", "")
+			v.Info(strings.TrimPrefix(src, s.File.Name+"_"))
+			v.Finish(progress.Done, "created")
 		}
 	}
 }
@@ -186,53 +215,62 @@ func (s *Stack) waitReady(name string, c *container.Container, check string) err
 }
 
 func (s *Stack) Stop() {
-	board := progress.New(s.Out, progress.Compose, "Stopping")
-	defer board.Stop()
+	board := progress.New(s.Out, progress.Compose, "stop "+s.File.Name)
+	start := time.Now()
+	defer func() {
+		board.Done(true, fmt.Sprintf("%s stopped · %s", s.File.Name, progress.Seconds(time.Since(start))))
+		board.Stop()
+	}()
 	var wg sync.WaitGroup
 	for _, c := range s.sorted() {
-		row := board.Add("Container "+c.Name, "Stopping")
-		row.Start("Stopping")
+		row := board.Add(c.Config.Labels[labelService], "")
+		row.Start("stopping")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
-			row.Finish(progress.Done, "Stopped")
+			row.Finish(progress.Done, "stopped")
 		}()
 	}
 	wg.Wait()
 }
 
 func (s *Stack) Down(volumes bool) error {
-	board := progress.New(s.Out, progress.Compose, "Running")
-	defer board.Stop()
+	board := progress.New(s.Out, progress.Compose, "down "+s.File.Name)
+	start := time.Now()
+	removed := 0
 	var wg sync.WaitGroup
 	errs := make(chan error, len(s.Containers()))
 	for _, c := range s.sorted() {
-		row := board.Add("Container "+c.Name, "Stopping")
-		row.Start("Stopping")
+		removed++
+		row := board.Add(c.Config.Labels[labelService], "")
+		row.Start("stopping")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
-			row.Status("Removing")
+			row.Status("removing")
 			if err := runtime.Remove(container.Dir(c.ID)); err != nil {
-				row.Finish(progress.Failed, "Error")
+				row.Finish(progress.Failed, "failed")
 				errs <- err
 				return
 			}
-			row.Finish(progress.Done, "Removed")
+			row.Finish(progress.Done, "removed")
 		}()
 	}
 	wg.Wait()
 	close(errs)
 	if err := <-errs; err != nil {
+		board.Done(false, "could not remove every container of "+s.File.Name)
+		board.Stop()
 		return err
 	}
 	if _, err := runtime.LoadPod(s.File.Name); err == nil {
-		row := board.Add("Pod "+s.File.Name, "Removing")
-		row.Start("Removing")
+		row := board.Add("pod", "")
+		row.Info(s.File.Name)
+		row.Start("removing")
 		runtime.RemovePod(s.File.Name)
-		row.Finish(progress.Done, "Removed")
+		row.Finish(progress.Done, "removed")
 	}
 	if volumes {
 		seen := map[string]bool{}
@@ -246,13 +284,16 @@ func (s *Stack) Down(volumes bool) error {
 				if _, err := os.Stat(container.VolumeDir(src)); err != nil {
 					continue
 				}
-				row := board.Add(fmt.Sprintf("Volume %s", src), "Removing")
-				row.Start("Removing")
+				row := board.Add("volume", "")
+				row.Info(strings.TrimPrefix(src, s.File.Name+"_"))
+				row.Start("removing")
 				runtime.Remove(filepath.Dir(container.VolumeDir(src)))
-				row.Finish(progress.Done, "Removed")
+				row.Finish(progress.Done, "removed")
 			}
 		}
 	}
+	board.Done(true, fmt.Sprintf("%s is down · %d containers removed · %s", s.File.Name, removed, progress.Seconds(time.Since(start))))
+	board.Stop()
 	return nil
 }
 
@@ -285,4 +326,54 @@ func (s *Stack) path(p string) string {
 		return p
 	}
 	return filepath.Join(s.File.Dir, p)
+}
+
+func portInfo(ports []container.Port) string {
+	var out []string
+	for _, p := range ports {
+		host := p.HostIP
+		if host == "" {
+			host = "0.0.0.0"
+		}
+		spec := fmt.Sprintf("%s:%d → %d", host, p.HostPort, p.ContainerPort)
+		if p.Proto == "udp" {
+			spec += "/udp"
+		}
+		out = append(out, spec)
+	}
+	return strings.Join(out, ", ")
+}
+
+func (s *Stack) endpoints(order []string) []string {
+	width := 0
+	for _, n := range order {
+		width = max(width, len(n))
+	}
+	var out []string
+	for _, n := range order {
+		ports, _ := container.ParsePorts(s.File.Services[n].Ports, false, nil)
+		for _, p := range ports {
+			addr := fmt.Sprintf("127.0.0.1:%d", p.HostPort)
+			note := "this machine only"
+			if p.HostIP == "" || p.HostIP == "0.0.0.0" {
+				addr = fmt.Sprintf("localhost:%d", p.HostPort)
+				note = "also reachable from your network"
+			} else if p.HostIP != "127.0.0.1" {
+				addr, note = fmt.Sprintf("%s:%d", p.HostIP, p.HostPort), ""
+			}
+			line := fmt.Sprintf("   %-*s  → %s", width, n, addr)
+			if note != "" {
+				line += "   (" + note + ")"
+			}
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

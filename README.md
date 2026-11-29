@@ -12,7 +12,7 @@
 
 Kaiten is a daemonless, rootless container engine that runs Docker images. It is a single 9 MB binary with no background service, and it stores images in a deduplicated, compressed chunk store, so the same images take much less disk than in Docker.
 
-> **Project Status:** Experimental (v0.2.2)
+> **Project Status:** Experimental (v0.3.0)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine

@@ -66,7 +66,7 @@ func cmdBuild(args []string) {
 		}
 		img, err := b.Build("image")
 		if err != nil {
-			fatal(fmt.Errorf("failed to solve: %w", err))
+			fatal(fmt.Errorf("build failed: %w", err))
 		}
 		if *quiet {
 			fmt.Println(img.ID)
@@ -87,7 +87,7 @@ func cmdBuild(args []string) {
 	for _, n := range names {
 		img, err := b.Build(n)
 		if err != nil {
-			fatal(fmt.Errorf("failed to solve: %w", err))
+			fatal(fmt.Errorf("build failed: %w", err))
 		}
 		if *quiet {
 			fmt.Println(img.ID)
@@ -116,7 +116,7 @@ func cmdUp(args []string) {
 		names = append(names, c.Name)
 	}
 	sort.Strings(names)
-	fmt.Println("Attaching to " + strings.Join(names, ", "))
+	fmt.Println(dimmed("  ⟳ following logs of " + strings.Join(names, ", ") + " · Ctrl-C stops them"))
 
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
@@ -124,7 +124,7 @@ func cmdUp(args []string) {
 	go func() { followAll(list); close(done) }()
 	select {
 	case <-sigs:
-		fmt.Fprintln(os.Stderr, "Gracefully stopping... (press Ctrl+C again to force)")
+		fmt.Fprintln(os.Stderr, dimmed("\n  ⟳ stopping "+s.File.Name+" · press Ctrl-C again to kill"))
 		go func() {
 			<-sigs
 			for _, c := range s.Containers() {
@@ -161,7 +161,7 @@ func followAll(list map[string]*container.Container) {
 	var wg sync.WaitGroup
 	for i, name := range names {
 		c := list[name]
-		prefix := fmt.Sprintf("%-*s  | ", width, name)
+		prefix := fmt.Sprintf("%-*s │ ", width, name)
 		if tty {
 			prefix = logColors[i%len(logColors)] + prefix + "\x1b[0m"
 		}
@@ -197,7 +197,7 @@ func followAll(list map[string]*container.Container) {
 						fmt.Println(prefix + string(pending))
 					}
 					if done, err := container.Load(c.ID); err == nil {
-						fmt.Printf("%s exited with code %d\n", done.Name, done.State.ExitCode)
+						fmt.Println(dimmed(fmt.Sprintf("%-*s ○ exited with code %d", width, name, done.State.ExitCode)))
 					}
 					mu.Unlock()
 					return

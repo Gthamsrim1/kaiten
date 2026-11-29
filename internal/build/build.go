@@ -5,6 +5,7 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -29,10 +32,13 @@ type Builder struct {
 	Pull    string
 	NoCache bool
 	Out     io.Writer
-	built   map[string]*image.Image
-	depth   int
 	board   *progress.Board
 	failed  *progress.Row
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	jobs    map[string]*job
+	abort   chan struct{}
+	aborted bool
 }
 
 type state struct {
@@ -41,46 +47,59 @@ type state struct {
 }
 
 func (b *Builder) Build(name string) (*image.Image, error) {
-	if img, ok := b.built[name]; ok {
-		return img, nil
+	if err := b.checkCycles(name); err != nil {
+		return nil, err
 	}
-	if b.depth == 0 {
-		unlock, err := home.RLock("store")
-		if err != nil {
-			return nil, err
-		}
-		defer unlock()
-		b.board, b.failed = progress.New(b.Out, progress.Build, ""), nil
-		img, err := b.nested(name)
-		b.report(img, name, err)
-		return img, err
+	unlock, err := home.RLock("store")
+	if err != nil {
+		return nil, err
 	}
-	return b.nested(name)
+	defer unlock()
+	title := "build " + name
+	if b.Tag != nil {
+		title = "build " + b.Tag(name)
+	}
+	b.mu.Lock()
+	b.board, b.failed, b.abort, b.aborted = progress.New(b.Out, progress.Build, title), nil, make(chan struct{}), false
+	b.mu.Unlock()
+	start := time.Now()
+	img, err := b.nested(name)
+	b.wg.Wait()
+	b.report(img, name, err, time.Since(start))
+	return img, err
 }
 
 func (b *Builder) nested(name string) (*image.Image, error) {
-	if img, ok := b.built[name]; ok {
-		return img, nil
+	img, _, err := b.once("stage:"+name, func() (*image.Image, bool, error) {
+		img, err := b.stage(name)
+		return img, false, err
+	})
+	return img, err
+}
+
+func (b *Builder) fail(row *progress.Row, err error) {
+	if errors.Is(err, errCancelled) {
+		row.Finish(progress.Failed, "cancelled")
+		return
 	}
-	b.depth++
-	defer func() { b.depth-- }()
-	if b.built == nil {
-		b.built = map[string]*image.Image{}
+	row.Finish(progress.Failed, err.Error())
+	b.mu.Lock()
+	if b.failed == nil {
+		b.failed = row
 	}
-	r := b.Recipes[name]
+	b.mu.Unlock()
+}
+
+func (b *Builder) stage(name string) (*image.Image, error) {
+	r := b.recipe(name)
 	if r == nil {
 		return nil, fmt.Errorf("no image recipe %q", name)
 	}
 	if r.Dockerfile != "" {
 		return b.buildDockerfile(name, r)
 	}
-
-	for _, step := range r.Steps {
-		if m := fromFlag.FindStringSubmatch(step.Copy); m != nil && b.Recipes[m[1]] != nil {
-			if _, err := b.nested(m[1]); err != nil {
-				return nil, err
-			}
-		}
+	for _, d := range b.deps(r) {
+		b.start(d)
 	}
 
 	label := stageLabel(name)
@@ -108,6 +127,9 @@ func (b *Builder) nested(name string) (*image.Image, error) {
 	ctx := b.path(r.Context)
 	n := 1
 	for _, step := range r.Steps {
+		if b.cancelled() {
+			return nil, errCancelled
+		}
 		var row *progress.Row
 		if step.Run != "" || step.Copy != "" || step.Workdir != "" {
 			n++
@@ -117,8 +139,7 @@ func (b *Builder) nested(name string) (*image.Image, error) {
 		cached, err := b.step(st, step, ctx, row)
 		if err != nil {
 			if row != nil {
-				row.Finish(progress.Failed, err.Error())
-				b.failed = row
+				b.fail(row, err)
 			}
 			return nil, err
 		}
@@ -145,28 +166,41 @@ func (b *Builder) nested(name string) (*image.Image, error) {
 			return nil, err
 		}
 	}
-	b.built[name] = img
 	return img, nil
 }
 
-func (b *Builder) report(img *image.Image, name string, err error) {
-	if err == nil {
-		row := b.board.Add("exporting to image", "")
-		row.Start("")
-		b.board.Sub("writing image "+img.ID, "").Finish(progress.Done, "")
-		if b.Tag != nil {
-			b.board.Sub("naming to "+qualified(b.Tag(name)), "").Finish(progress.Done, "")
+func (b *Builder) report(img *image.Image, name string, err error, took time.Duration) {
+	steps, reused := b.board.Counts()
+	if err != nil {
+		what := "build failed"
+		if b.failed != nil {
+			what += " at " + b.failed.Name()
 		}
-		row.Finish(progress.Done, "")
+		var box []string
+		if b.failed != nil {
+			if tail := b.failed.Tail(); len(tail) > 0 {
+				box = append(box, "   ╭─ last output")
+				for _, l := range tail {
+					box = append(box, "   │ "+l)
+				}
+				box = append(box, "   ╰─")
+			}
+		}
+		b.board.Done(false, what, box...)
+		b.board.Stop()
+		return
 	}
+	label := name
+	if b.Tag != nil {
+		label = b.Tag(name)
+	}
+	summary := fmt.Sprintf("built %s · %d steps", label, steps)
+	if reused > 0 {
+		summary += fmt.Sprintf(", %d reused", reused)
+	}
+	summary += " · " + progress.Seconds(took)
+	b.board.Done(true, summary, fmt.Sprintf("   image %s · %s", image.ShortID(img.ID), progress.Human(img.Size)))
 	b.board.Stop()
-	if err != nil && b.failed != nil {
-		fmt.Fprintf(b.Out, "------\n > %s:\n", strings.TrimPrefix(b.failed.Name(), "ERROR "))
-		for _, l := range b.failed.Tail() {
-			fmt.Fprintln(b.Out, l)
-		}
-		fmt.Fprintln(b.Out, "------")
-	}
 }
 
 var fromFlag = regexp.MustCompile(`--from=(\S+)`)
@@ -194,13 +228,6 @@ func fromName(from string) string {
 	return from
 }
 
-func qualified(tag string) string {
-	if r, err := image.ParseRef(tag); err == nil {
-		return r.Registry + "/" + r.Repo + ":" + r.Reference()
-	}
-	return tag
-}
-
 func (b *Builder) path(p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -214,16 +241,16 @@ func (b *Builder) base(from, title string) (*state, error) {
 	}
 	var img *image.Image
 	var err error
-	if b.Recipes[from] != nil {
+	if b.recipe(from) != nil {
 		img, err = b.nested(from)
 		row := b.board.Add(title, "")
 		row.Finish(progress.Done, "")
 	} else {
 		row := b.board.Add(title, "")
 		row.Start("")
-		img, err = registry.EnsureWith(from, b.Pull, progress.NestedPull(b.board))
+		img, err = b.pull(from)
 		if err != nil {
-			row.Finish(progress.Failed, err.Error())
+			b.fail(row, err)
 		} else {
 			row.Finish(progress.Done, "")
 		}
@@ -234,6 +261,14 @@ func (b *Builder) base(from, title string) (*state, error) {
 	cfg := img.Config
 	cfg.Env = append([]string(nil), cfg.Env...)
 	return &state{img: img, cfg: cfg}, nil
+}
+
+func (b *Builder) pull(ref string) (*image.Image, error) {
+	img, _, err := b.once("pull:"+ref, func() (*image.Image, bool, error) {
+		img, err := registry.EnsureWith(ref, b.Pull, progress.NestedPull(b.board))
+		return img, false, err
+	})
+	return img, err
 }
 
 func finish(st *state, r *project.Recipe) {

@@ -16,7 +16,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
-	"github.com/Gthamsrim1/kaiten/internal/registry"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
@@ -102,7 +102,7 @@ func cmdSystem(args []string) {
 		for _, c := range list {
 			if c.State.Status == container.Exited || c.State.Status == container.Created {
 				if err := removeContainer(c, false); err == nil {
-					fmt.Println("Deleted container:", c.Name)
+					fmt.Println(dimmed("○"), "removed container", c.Name)
 				}
 			}
 		}
@@ -121,14 +121,15 @@ func systemDF() {
 	}
 	imgs, _ := image.List()
 	list, _ := container.List()
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
-	fmt.Fprintln(w, "TYPE\tTOTAL\tSIZE\tON DISK")
-	fmt.Fprintf(w, "Images\t%d\t%s\t%s\n", len(imgs), registry.HumanSize(logical), registry.HumanSize(onDisk))
-	fmt.Fprintf(w, "Containers\t%d\t\t%s\n", len(list), registry.HumanSize(dirSize(home.Path("containers"))))
-	fmt.Fprintf(w, "Volumes\t%d\t\t%s\n", len(volumes()), registry.HumanSize(dirSize(home.Path("volumes"))))
-	w.Flush()
-	if logical > 0 {
-		fmt.Printf("\nChunk dedup + compression store images in %.0f%% of their size.\n", 100*float64(onDisk)/float64(logical))
+	fmt.Println()
+	table("  ", [][]string{
+		{accent("images"), fmt.Sprint(len(imgs)), progress.Human(onDisk) + dimmed(" on disk"), dimmed(progress.Human(logical) + " unpacked")},
+		{accent("containers"), fmt.Sprint(len(list)), progress.Human(dirSize(home.Path("containers"))) + dimmed(" on disk"), ""},
+		{accent("volumes"), fmt.Sprint(len(volumes())), progress.Human(dirSize(home.Path("volumes"))) + dimmed(" on disk"), ""},
+	})
+	if logical > 0 && onDisk < logical {
+		fmt.Println()
+		fmt.Println(dimmed(fmt.Sprintf("  shared chunks and zstd keep images at %.0f%% of their unpacked size", 100*float64(onDisk)/float64(logical))))
 	}
 }
 
@@ -145,12 +146,22 @@ func dirSize(dir string) int64 {
 
 func cmdInfo() {
 	_, nsErr := os.Stat("/usr/bin/newuidmap")
-	fmt.Println("Kaiten", version)
-	fmt.Println(" Root dir:      ", home.Dir())
-	fmt.Println(" Rootless:       true")
-	fmt.Println(" Storage:        chunk store (zstd) + FUSE + overlayfs")
-	fmt.Println(" Multi-uid map: ", nsErr == nil)
-	fmt.Println(" Networking:    ", lookPathOK("pasta"))
+	yes := func(ok bool, what string) string {
+		if ok {
+			return good("●") + " " + what
+		}
+		return bad("✕") + " " + what
+	}
+	fmt.Println(accent(banner))
+	table("  ", [][]string{
+		{dimmed("version"), version},
+		{dimmed("store"), home.Dir()},
+		{dimmed("storage"), "chunk store (zstd) → FUSE → overlayfs"},
+		{dimmed("rootless"), yes(true, "no daemon, no root")},
+		{dimmed("uid range"), yes(nsErr == nil, "newuidmap for multi-user images")},
+		{dimmed("network"), yes(lookPathOK("pasta"), "pasta for private networks and ports")},
+	})
+	fmt.Println()
 }
 
 func cmdImport(args []string) {

@@ -5,11 +5,13 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func inDir(t *testing.T, dir string, args ...string) result {
@@ -49,7 +51,7 @@ images:
 	if out := ok(t, "run", "--rm", "--network", "none", "e2eb-app:latest"); out != "app 1 compiled\n" {
 		t.Errorf("built image ran %q", out)
 	}
-	if r := inDir(t, dir, "build"); r.code != 0 || !strings.Contains(r.err, "CACHED") {
+	if r := inDir(t, dir, "build"); r.code != 0 || !strings.Contains(r.err, "◍ reused") {
 		t.Errorf("rebuild did not use the cache: %s", r.out)
 	}
 	if strings.Contains(ok(t, "run", "--rm", "--network", "none", "e2eb-app:latest", "ls", "/cache"), "stamp") {
@@ -57,7 +59,7 @@ images:
 	}
 
 	os.WriteFile(filepath.Join(dir, "kaiten.yml"), []byte("images:\n  bad:\n    from: "+image+"\n    steps:\n      - run: exit 4\n"), 0o644)
-	if r := inDir(t, dir, "build"); r.code == 0 || !strings.Contains(r.err, "did not complete successfully: exit code: 4") {
+	if r := inDir(t, dir, "build"); r.code == 0 || !strings.Contains(r.err, "exited with code 4") {
 		t.Errorf("failing step: %d %s", r.code, r.err)
 	}
 }
@@ -78,6 +80,91 @@ CMD ["sh", "-c", "cat /artifact; echo $FINAL"]
 	}
 	if out := ok(t, "run", "--rm", "--network", "none", "e2edf:1"); out != "from-arg\nyes\n" {
 		t.Errorf("dockerfile image ran %q", out)
+	}
+}
+
+func TestDockerfileCacheMount(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(`FROM `+image+`
+RUN --mount=type=cache,target=/var/cache/e2e echo x >> /var/cache/e2e/runs && wc -l < /var/cache/e2e/runs > /runs
+CMD ["cat", "/runs"]
+`), 0o644)
+	for _, want := range []string{"1", "2"} {
+		if r := k(t, "", "build", "--no-cache", "-t", "e2emount:1", dir); r.code != 0 {
+			t.Fatalf("build: %s %s", r.out, r.err)
+		}
+		if out := strings.TrimSpace(ok(t, "run", "--rm", "--network", "none", "e2emount:1")); out != want {
+			t.Errorf("cache mount run count %q, want %s", out, want)
+		}
+	}
+	if out := ok(t, "run", "--rm", "--network", "none", "e2emount:1", "ls", "/var/cache/e2e"); strings.Contains(out, "runs") {
+		t.Error("cache mount content leaked into the image")
+	}
+}
+
+func TestParallelStages(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	meet := fmt.Sprintf("/var/cache/meet%d", time.Now().UnixNano())
+	wait := func(mine, other string) string {
+		return fmt.Sprintf(`RUN --mount=type=cache,target=%s touch %s/%s && for i in $(seq 100); do [ -f %s/%s ] && exit 0; sleep 0.1; done; exit 1`, meet, meet, mine, meet, other)
+	}
+	os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(`FROM `+image+` AS left
+`+wait("left", "right")+`
+RUN echo left > /side
+FROM `+image+` AS right
+`+wait("right", "left")+`
+RUN echo right > /side
+FROM `+image+`
+COPY --from=left /side /left
+COPY --from=right /side /right
+CMD ["cat", "/left", "/right"]
+`), 0o644)
+	if r := k(t, "", "build", "--no-cache", "-t", "e2epar:1", dir); r.code != 0 {
+		t.Fatalf("independent stages did not run at the same time: %s", r.err)
+	}
+	if out := ok(t, "run", "--rm", "--network", "none", "e2epar:1"); out != "left\nright\n" {
+		t.Errorf("parallel image ran %q", out)
+	}
+
+	os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(`FROM `+image+` AS slow
+RUN sleep 60
+FROM `+image+` AS broken
+RUN exit 3
+FROM `+image+`
+COPY --from=slow /etc/hostname /a
+COPY --from=broken /etc/hostname /b
+`), 0o644)
+	start := time.Now()
+	r := k(t, "", "build", "--no-cache", dir)
+	if r.code == 0 || !strings.Contains(r.err, "exited with code 3") || !strings.Contains(r.err, "cancelled") {
+		t.Errorf("failure did not cancel the slow stage: %s", r.err)
+	}
+	if time.Since(start) > 30*time.Second {
+		t.Errorf("failed build waited %s for the other stage", time.Since(start))
+	}
+	if out := ok(t, "ps", "-a"); strings.Contains(out, "build") {
+		t.Errorf("build containers left behind:\n%s", out)
+	}
+}
+
+func TestNoCacheSharedSteps(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(`FROM `+image+` AS deps
+RUN date +%N > /stamp
+RUN cat /stamp > /deps
+FROM `+image+` AS app
+RUN date +%N > /stamp
+COPY --from=deps /deps /deps
+`), 0o644)
+	if r := k(t, "", "build", "--no-cache", "-t", "e2eshared:1", dir); r.code != 0 {
+		t.Fatalf("cold build: %s %s", r.out, r.err)
+	}
+	r := k(t, "", "build", "-t", "e2eshared:1", dir)
+	if r.code != 0 || !strings.Contains(r.err, "steps, 4 reused") {
+		t.Errorf("rebuild after --no-cache re-ran steps:\n%s", r.err)
 	}
 }
 
@@ -102,7 +189,7 @@ services:
 	defer inDir(t, dir, "down", "-v")
 
 	r := inDir(t, dir, "up", "-d")
-	if r.code != 0 || !strings.Contains(r.err, "Container e2estack-first  Healthy") || !strings.Contains(r.err, "Container e2estack-second  Started") {
+	if r.code != 0 || !strings.Contains(r.err, "● first  ready") || !strings.Contains(r.err, "● second  started") || !strings.Contains(r.err, "● e2estack is up · 2 services") {
 		t.Fatalf("up: %s %s", r.out, r.err)
 	}
 	ps := ok(t, "ps")
@@ -112,11 +199,11 @@ services:
 	eventually(t, "second to log", func() bool {
 		return strings.Contains(k(t, "", "exec", "e2estack-second", "cat", "/store/log").out, "second saw 1")
 	})
-	if r := inDir(t, dir, "up", "-d"); !strings.Contains(r.err, "Container e2estack-first  Running") || strings.Contains(r.err, "Created") {
+	if r := inDir(t, dir, "up", "-d"); !strings.Contains(r.err, "◍ first  unchanged") || strings.Contains(r.err, "created") {
 		t.Errorf("second up recreated services: %s", r.out)
 	}
 
-	if r := inDir(t, dir, "down"); r.code != 0 || !strings.Contains(r.err, "Container e2estack-first  Removed") || !strings.Contains(r.err, "Removed") {
+	if r := inDir(t, dir, "down"); r.code != 0 || !strings.Contains(r.err, "● first  removed") || !strings.Contains(r.err, "e2estack is down · 2 containers removed") {
 		t.Fatalf("down: %s %s", r.out, r.err)
 	}
 	if strings.Contains(ok(t, "ps", "-a"), "e2estack") {
@@ -176,8 +263,8 @@ func TestLimitsAndPause(t *testing.T) {
 		t.Error("stats misses the container")
 	}
 	ok(t, "pause", "lim")
-	if !strings.Contains(ok(t, "ps"), "Paused") {
-		t.Error("ps does not show Paused")
+	if !strings.Contains(ok(t, "ps"), "paused") {
+		t.Error("ps does not show paused")
 	}
 	ok(t, "unpause", "lim")
 	if out := ok(t, "exec", "lim", "echo", "alive"); out != "alive\n" {

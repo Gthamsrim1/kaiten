@@ -70,10 +70,10 @@ func cmdLoad(args []string) {
 	}
 	for _, img := range imgs {
 		for _, t := range image.TagsOf(img.ID) {
-			fmt.Println("Loaded image:", t)
+			fmt.Println(good("●"), "loaded", t)
 		}
 		if len(image.TagsOf(img.ID)) == 0 {
-			fmt.Println("Loaded image ID:", img.ID)
+			fmt.Println(good("●"), "loaded", image.ShortID(img.ID))
 		}
 	}
 }

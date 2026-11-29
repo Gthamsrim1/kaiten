@@ -59,6 +59,21 @@ func TestParseDockerfile(t *testing.T) {
 	}
 }
 
+func TestRunMountCache(t *testing.T) {
+	s, err := runStep("--mount=type=cache,id=pnpm,target=/pnpm/store --mount=type=cache,dst=/app/.next/cache pnpm install")
+	if err != nil || s.Run != "pnpm install" || !reflect.DeepEqual([]string(s.Cache), []string{"/pnpm/store", "/app/.next/cache"}) {
+		t.Errorf("step %+v err %v", s, err)
+	}
+	if s, _ := runStep(`["sh", "-c", "true"]`); s.Run != "sh -c true" || len(s.Cache) != 0 {
+		t.Errorf("plain run %+v", s)
+	}
+	for _, bad := range []string{"--mount=type=secret,id=x cat /run/secrets/x", "--mount=target=/x ls", "--network=none true", "--mount=type=cache ls"} {
+		if _, err := runStep(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestIgnored(t *testing.T) {
 	pats := []string{"node_modules", "*.log", "**/__pycache__", "build/"}
 	for path, want := range map[string]bool{

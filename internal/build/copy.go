@@ -19,8 +19,6 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 	"github.com/Gthamsrim1/kaiten/internal/passwd"
-	"github.com/Gthamsrim1/kaiten/internal/progress"
-	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
 func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
@@ -70,10 +68,10 @@ func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 func (b *Builder) copyFromImage(from string, srcs []string, dst string, toDir bool) ([]layer.Entry, error) {
 	var img *image.Image
 	var err error
-	if b.Recipes[from] != nil {
+	if b.recipe(from) != nil {
 		img, err = b.nested(from)
 	} else {
-		img, err = registry.EnsureWith(from, b.Pull, progress.NestedPull(b.board))
+		img, err = b.pull(from)
 	}
 	if err != nil {
 		return nil, err

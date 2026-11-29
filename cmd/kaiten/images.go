@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
@@ -30,35 +30,52 @@ func cmdPull(args []string) {
 
 func cmdImages(args []string) {
 	cmd := newCommand("images", "[OPTIONS]")
-	quiet := cmd.bool("q,quiet", "only show image IDs")
+	quiet := cmd.bool("q,quiet", "only print image IDs")
 	cmd.parse(args)
 
 	imgs, err := image.List()
 	if err != nil {
 		fatal(err)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
-	if !*quiet {
-		fmt.Fprintln(w, "REPOSITORY\tTAG\tIMAGE ID\tCREATED\tSIZE")
-	}
+	var rows [][]string
+	count := 0
 	for _, img := range imgs {
 		if img.Intermediate {
 			continue
 		}
+		count++
 		if *quiet {
 			fmt.Println(image.ShortID(img.ID))
 			continue
 		}
 		tags := image.TagsOf(img.ID)
 		if len(tags) == 0 {
-			tags = []string{"<none>:<none>"}
+			tags = []string{dimmed("untagged")}
+		}
+		used := ""
+		if n := len(containersUsing(img.ID)); n > 0 {
+			used = good(fmt.Sprintf("● %d %s", n, plural(n, "container", "containers")))
 		}
 		for _, t := range tags {
-			i := strings.LastIndex(t, ":")
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s ago\t%s\n", t[:i], t[i+1:], image.ShortID(img.ID), since(img.Created), registry.HumanSize(img.Size))
+			rows = append(rows, []string{t, dimmed(image.ShortID(img.ID)[:8]), progress.Human(img.Size), dimmed(ago(img.Created) + " ago"), used})
 		}
 	}
-	w.Flush()
+	if *quiet {
+		return
+	}
+	if count == 0 {
+		fmt.Println(dimmed("  no images yet · kaiten pull IMAGE or kaiten build"))
+		return
+	}
+	fmt.Println()
+	table("  ", rows)
+	logical, onDisk, _ := image.Usage()
+	fmt.Println()
+	line := fmt.Sprintf("  %d %s · %s unpacked · %s on disk", count, plural(count, "image", "images"), progress.Human(logical), progress.Human(onDisk))
+	if logical > 0 && onDisk < logical {
+		line += " · " + cool(fmt.Sprintf("%.0f%% saved by sharing chunks and compression", 100-100*float64(onDisk)/float64(logical)))
+	}
+	fmt.Println(dimmed(line))
 }
 
 func cmdTag(args []string) {
@@ -95,7 +112,7 @@ func removeImage(name string, force bool) error {
 	tags := image.TagsOf(img.ID)
 	if r, err := image.ParseRef(name); err == nil && len(tags) > 1 && !force {
 		if _, err := image.Untag(r.Name()); err == nil {
-			fmt.Println("Untagged:", r.Name())
+			fmt.Println(dimmed("○"), "untagged", r.Name())
 			return nil
 		}
 	}
@@ -104,9 +121,9 @@ func removeImage(name string, force bool) error {
 	}
 	for _, t := range tags {
 		image.Untag(t)
-		fmt.Println("Untagged:", t)
+		fmt.Println(dimmed("○"), "untagged", t)
 	}
-	fmt.Println("Deleted:", img.ID)
+	fmt.Println(good("●"), "removed image", image.ShortID(img.ID))
 	return image.Remove(img.ID)
 }
 
@@ -127,7 +144,7 @@ func reclaim() {
 		fatal(err)
 	}
 	if res.Freed > 0 {
-		fmt.Printf("Reclaimed %s (%d layers, %d chunks)\n", registry.HumanSize(res.Freed), res.Layers, res.Chunks)
+		fmt.Printf("%s freed %s · %d layers, %d chunks no longer shared by anything\n", good("●"), progress.Human(res.Freed), res.Layers, res.Chunks)
 	}
 }
 

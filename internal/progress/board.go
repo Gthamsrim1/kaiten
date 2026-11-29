@@ -38,12 +38,12 @@ type Row struct {
 	id      int
 	name    string
 	status  string
+	info    string
 	state   State
 	start   time.Time
 	end     time.Time
 	tail    []string
 	indent  bool
-	parent  int
 	cur     int64
 	total   int64
 	printed string
@@ -62,6 +62,9 @@ type Board struct {
 	stop    chan struct{}
 	stopped chan struct{}
 	frame   int
+	result  State
+	summary string
+	after   []string
 }
 
 func IsTTY(w io.Writer) (int, bool) {
@@ -76,11 +79,13 @@ func IsTTY(w io.Writer) (int, bool) {
 }
 
 func New(out io.Writer, style Style, title string) *Board {
-	b := &Board{out: out, style: style, title: title, start: time.Now()}
+	b := &Board{out: out, style: style, title: title, start: time.Now(), result: Running}
 	b.fd, b.tty = IsTTY(out)
 	if b.tty {
 		b.stop, b.stopped = make(chan struct{}), make(chan struct{})
 		go b.loop()
+	} else if title != "" {
+		fmt.Fprintln(out, "⟳ "+title)
 	}
 	return b
 }
@@ -88,6 +93,8 @@ func New(out io.Writer, style Style, title string) *Board {
 func (b *Board) TTY() bool { return b.tty }
 
 func (b *Board) Add(name, status string) *Row { return b.add(name, status, false) }
+
+func (b *Board) Sub(name, status string) *Row { return b.add(name, status, true) }
 
 func (b *Board) add(name, status string, indent bool) *Row {
 	b.mu.Lock()
@@ -99,18 +106,9 @@ func (b *Board) add(name, status string, indent bool) *Row {
 		}
 	}
 	r := &Row{b: b, id: top + 1, name: name, status: status, indent: indent}
-	if indent {
-		r.id, r.parent = top, top
-	}
 	b.rows = append(b.rows, r)
-	if !b.tty && b.style == Pull {
-		r.printed = name + ": " + status
-		fmt.Fprintln(b.out, r.printed)
-	}
 	return r
 }
-
-func (b *Board) Sub(name, status string) *Row { return b.add(name, status, true) }
 
 func (r *Row) Start(status string) {
 	r.b.mu.Lock()
@@ -124,6 +122,12 @@ func (r *Row) Status(status string) {
 	r.status = status
 	r.b.mu.Unlock()
 	r.b.emit(r, "status")
+}
+
+func (r *Row) Info(info string) {
+	r.b.mu.Lock()
+	r.info = info
+	r.b.mu.Unlock()
 }
 
 func (r *Row) Bytes(cur, total int64) {
@@ -142,9 +146,13 @@ func (r *Row) Log(line string) {
 	if len(r.tail) > 6 {
 		r.tail = r.tail[len(r.tail)-6:]
 	}
+	prefix := "  │ "
+	if r.b.busy(r) {
+		prefix += tag(r.name) + " "
+	}
 	r.b.mu.Unlock()
 	if !r.b.tty && r.b.style == Build {
-		r.b.write(fmt.Sprintf("#%d %.3f %s\n", r.id, time.Since(r.start).Seconds(), line))
+		r.b.write(prefix + line + "\n")
 	}
 }
 
@@ -160,10 +168,52 @@ func (r *Row) Finish(state State, status string) {
 
 func (r *Row) Name() string { return r.name }
 
+func (b *Board) busy(self *Row) bool {
+	for _, r := range b.rows {
+		if r != self && !r.indent && r.state == Running {
+			return true
+		}
+	}
+	return false
+}
+
+func tag(name string) string {
+	if strings.HasPrefix(name, "[") {
+		if i := strings.IndexByte(name, ']'); i > 0 {
+			return name[:i+1]
+		}
+	}
+	return name
+}
+
 func (r *Row) Tail() []string {
 	r.b.mu.Lock()
 	defer r.b.mu.Unlock()
 	return append([]string(nil), r.tail...)
+}
+
+func (b *Board) Counts() (top, cached int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range b.rows {
+		if !r.indent {
+			top++
+			if r.state == Cached {
+				cached++
+			}
+		}
+	}
+	return top, cached
+}
+
+func (b *Board) Done(ok bool, summary string, after ...string) {
+	b.mu.Lock()
+	b.summary, b.after = summary, after
+	b.result = Done
+	if !ok {
+		b.result = Failed
+	}
+	b.mu.Unlock()
 }
 
 func (b *Board) Stop() {
@@ -171,6 +221,15 @@ func (b *Board) Stop() {
 		close(b.stop)
 		<-b.stopped
 		b.render()
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.summary != "" {
+		fmt.Fprintln(b.out, plainGlyph(b.result)+" "+b.summary)
+	}
+	for _, l := range b.after {
+		fmt.Fprintln(b.out, l)
 	}
 }
 
@@ -205,7 +264,7 @@ func (b *Board) emit(r *Row, event string) {
 }
 
 func (b *Board) loop() {
-	t := time.NewTicker(100 * time.Millisecond)
+	t := time.NewTicker(90 * time.Millisecond)
 	defer t.Stop()
 	defer close(b.stopped)
 	for {
@@ -222,11 +281,16 @@ func (b *Board) render() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.frame++
-	width := 120
-	if ws, err := unix.IoctlGetWinsize(b.fd, unix.TIOCGWINSZ); err == nil && ws.Col > 0 {
-		width = int(ws.Col)
+	width, height := 100, 40
+	if ws, err := unix.IoctlGetWinsize(b.fd, unix.TIOCGWINSZ); err == nil {
+		if ws.Col > 0 {
+			width = int(ws.Col)
+		}
+		if ws.Row > 0 {
+			height = int(ws.Row)
+		}
 	}
-	lines := frame(b, width)
+	lines := clamp(frame(b, width), height, b.result == Running)
 	var sb strings.Builder
 	if b.drawn > 0 {
 		fmt.Fprintf(&sb, "\x1b[%dA", b.drawn)
@@ -246,6 +310,14 @@ func (b *Board) render() {
 	fmt.Fprint(b.out, sb.String())
 }
 
+func clamp(lines []string, height int, running bool) []string {
+	keep := height - 1
+	if !running || keep < 6 || len(lines) <= keep {
+		return lines
+	}
+	return append(lines[:3:3], lines[len(lines)-(keep-3):]...)
+}
+
 func (b *Board) clear() {
 	if b.drawn == 0 {
 		return
@@ -259,12 +331,12 @@ func (b *Board) clear() {
 }
 
 func fit(s string, width int) string {
-	r := []rune(s)
 	if visible(s) <= width {
 		return s
 	}
+	r := []rune(s)
 	n := 0
-	for i := range r {
+	for i := 0; i < len(r); i++ {
 		if r[i] == '\x1b' {
 			for i < len(r) && r[i] != 'm' {
 				i++
@@ -273,7 +345,7 @@ func fit(s string, width int) string {
 		}
 		n++
 		if n >= width {
-			return string(r[:i]) + "\x1b[0m"
+			return string(r[:i]) + "…" + reset
 		}
 	}
 	return s

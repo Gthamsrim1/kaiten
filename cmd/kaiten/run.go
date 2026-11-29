@@ -73,7 +73,14 @@ func cmdRun(args []string) {
 		fatal(err)
 	}
 	if *f.detach {
-		fmt.Println(c.ID)
+		if colorful {
+			fmt.Printf("  %s started %s %s\n", good("●"), accent(c.Name), dimmed(c.ShortID()[:8]))
+			if p := portList(c); p != "" {
+				fmt.Printf("    %s\n", p)
+			}
+		} else {
+			fmt.Println(c.ID)
+		}
 	}
 	os.Exit(code)
 }

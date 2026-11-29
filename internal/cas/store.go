@@ -71,8 +71,27 @@ func (s *Store) Put(data []byte) ([32]byte, error) {
 	return h, s.PutHashed(h, data)
 }
 
+var counters struct{ written, fresh, reused, reusedBytes atomic.Int64 }
+
+type Stats struct {
+	Written     int64
+	Fresh       int64
+	Reused      int64
+	ReusedBytes int64
+}
+
+func Counters() Stats {
+	return Stats{counters.written.Load(), counters.fresh.Load(), counters.reused.Load(), counters.reusedBytes.Load()}
+}
+
+func (a Stats) Since(b Stats) Stats {
+	return Stats{a.Written - b.Written, a.Fresh - b.Fresh, a.Reused - b.Reused, a.ReusedBytes - b.ReusedBytes}
+}
+
 func (s *Store) PutHashed(h [32]byte, data []byte) error {
 	if s.Has(h) {
+		counters.reused.Add(1)
+		counters.reusedBytes.Add(int64(len(data)))
 		return nil
 	}
 
@@ -87,7 +106,10 @@ func (s *Store) PutHashed(h [32]byte, data []byte) error {
 	}
 	defer os.Remove(tmp.Name())
 
-	if _, err := tmp.Write(encode(data)); err != nil {
+	enc := encode(data)
+	counters.fresh.Add(1)
+	counters.written.Add(int64(len(enc)))
+	if _, err := tmp.Write(enc); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -222,6 +244,8 @@ func (s *Store) TrimWhenIdle(every time.Duration, release func()) {
 
 func (s *Store) PutAsync(h [32]byte, data []byte) {
 	if s.Has(h) {
+		counters.reused.Add(1)
+		counters.reusedBytes.Add(int64(len(data)))
 		return
 	}
 	s.writers.Do(func() {

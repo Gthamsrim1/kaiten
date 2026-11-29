@@ -10,14 +10,17 @@ import (
 	"time"
 )
 
-var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+var spin = []string{"◐", "◓", "◑", "◒"}
 
 const (
-	green = "\x1b[32m"
-	red   = "\x1b[31m"
-	blue  = "\x1b[34m"
-	dim   = "\x1b[2m"
-	reset = "\x1b[0m"
+	brand  = "\x1b[1;38;5;209m"
+	orange = "\x1b[38;5;209m"
+	green  = "\x1b[38;5;114m"
+	teal   = "\x1b[38;5;73m"
+	red    = "\x1b[38;5;203m"
+	dim    = "\x1b[2m"
+	bold   = "\x1b[1m"
+	reset  = "\x1b[0m"
 )
 
 func (r *Row) elapsed() time.Duration {
@@ -30,153 +33,255 @@ func (r *Row) elapsed() time.Duration {
 	return r.end.Sub(r.start)
 }
 
-func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
+func Seconds(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func plainGlyph(s State) string {
+	switch s {
+	case Done:
+		return "●"
+	case Cached:
+		return "◍"
+	case Failed:
+		return "✕"
+	case Running:
+		return "◐"
+	}
+	return "○"
+}
+
+func glyph(s State, frame int) string {
+	switch s {
+	case Done:
+		return green + "●" + reset
+	case Cached:
+		return teal + "◍" + reset
+	case Failed:
+		return red + "✕" + reset
+	case Running:
+		return orange + spin[frame%len(spin)] + reset
+	}
+	return dim + "○" + reset
+}
 
 func plainLine(style Style, r *Row, event string) string {
 	switch style {
 	case Build:
 		if r.indent {
 			if r.state == Done {
-				return fmt.Sprintf("#%d %s done", r.parent, r.name)
+				return "  ● " + r.name
 			}
 			return ""
 		}
+		who := ""
+		if event != "start" && r.b.busy(r) {
+			who = tag(r.name) + " "
+		}
 		switch {
 		case event == "start":
-			return fmt.Sprintf("#%d %s", r.id, r.name)
+			return "▸ " + r.name
 		case r.state == Cached:
-			return fmt.Sprintf("#%d %s\n#%d CACHED", r.id, r.name, r.id)
+			return "  ◍ " + who + "reused"
 		case r.state == Failed:
-			return fmt.Sprintf("#%d ERROR: %s", r.id, r.status)
-		case r.state == Done && r.start.Equal(r.end):
-			return fmt.Sprintf("#%d %s\n#%d DONE 0.0s", r.id, r.name, r.id)
+			return "  ✕ " + who + r.status
 		case r.state == Done:
-			return fmt.Sprintf("#%d DONE %.1fs", r.id, r.elapsed().Seconds())
+			return "  ● " + who + "done in " + Seconds(r.elapsed())
 		}
 		return ""
 	case Pull:
-		return r.name + ": " + r.status
+		switch r.state {
+		case Done:
+			return fmt.Sprintf("● %s  %s fetched", r.name, human(r.total))
+		case Cached:
+			return "◍ " + r.name + "  already here"
+		case Failed:
+			return "✕ " + r.name + "  " + r.status
+		}
+		return ""
 	}
-	return fmt.Sprintf(" %s  %s", r.name, r.status)
+	if r.status == "" {
+		return ""
+	}
+	indent := ""
+	if r.indent {
+		indent = "  "
+	}
+	line := fmt.Sprintf("%s%s %s  %s", indent, plainGlyph(r.state), r.name, r.status)
+	if r.info != "" {
+		line += "  " + r.info
+	}
+	return line
 }
 
 func frame(b *Board, width int) []string {
+	lines := []string{header(b, width)}
+	if b.result == Running {
+		lines = append(lines, belt(b, width))
+	}
+	lines = append(lines, "")
 	switch b.style {
 	case Build:
-		return buildFrame(b)
+		lines = append(lines, buildRows(b)...)
 	case Pull:
-		return pullFrame(b)
+		lines = append(lines, pullRows(b)...)
+	default:
+		lines = append(lines, composeRows(b)...)
 	}
-	return composeFrame(b)
-}
-
-func composeFrame(b *Board) []string {
-	done := 0
-	for _, r := range b.rows {
-		if r.state == Done || r.state == Cached {
-			done++
+	if b.result != Running {
+		if b.summary != "" {
+			lines = append(lines, "", " "+glyph(b.result, 0)+" "+bold+b.summary+reset)
 		}
-	}
-	lines := []string{fmt.Sprintf("%s[+] %s %d/%d%s", blue, b.title, done, len(b.rows), reset)}
-	nameWidth := 0
-	for _, r := range b.rows {
-		nameWidth = max(nameWidth, len(r.name)+boolInt(r.indent)*2)
-	}
-	for _, r := range b.rows {
-		glyph := spinner[b.frame%len(spinner)]
-		color := blue
-		switch r.state {
-		case Done, Cached:
-			glyph, color = "✔", green
-		case Failed:
-			glyph, color = "✘", red
-		case Pending:
-			glyph = " "
+		for _, l := range b.after {
+			lines = append(lines, dim+l+reset)
 		}
-		indent := ""
-		if r.indent {
-			indent = "  "
-		}
-		name := indent + r.name
-		lines = append(lines, fmt.Sprintf(" %s%s%s %-*s %-14s %s%6s%s", color, glyph, reset, nameWidth, name, r.status, dim, seconds(r.elapsed()), reset))
 	}
 	return lines
 }
 
-func buildFrame(b *Board) []string {
+func header(b *Board, width int) string {
+	g := glyph(b.result, b.frame)
+	left := fmt.Sprintf(" %skaiten%s %s %s", brand, reset, g, b.title)
+	clock := dim + Seconds(time.Since(b.start)) + reset
+	pad := max(width-visible(left)-visible(clock)-2, 2)
+	return left + strings.Repeat(" ", pad) + clock
+}
+
+func belt(b *Board, width int) string {
+	var plates []*Row
 	done := 0
 	for _, r := range b.rows {
-		if r.state == Done || r.state == Cached {
-			done++
+		if !r.indent {
+			plates = append(plates, r)
+			if r.state == Done || r.state == Cached {
+				done++
+			}
 		}
 	}
-	lines := []string{fmt.Sprintf("%s[+] Building %.1fs (%d/%d)%s", blue, time.Since(b.start).Seconds(), done, len(b.rows), reset)}
-	for _, r := range b.rows {
-		prefix := " => "
-		if r.indent {
-			prefix = " => => "
+	w := min(max(width-16, 24), 72)
+	cells := make([]string, w)
+	for i := range cells {
+		if (i+b.frame)%6 == 0 {
+			cells[i] = dim + "╍" + reset
+		} else {
+			cells[i] = dim + "─" + reset
 		}
-		name := r.name
+	}
+	if n := len(plates); n > 0 {
+		show := plates
+		if limit := w / 3; n > limit {
+			show = plates[n-limit:]
+		}
+		step := w / len(show)
+		for i, r := range show {
+			pos := (i*step + b.frame/2) % w
+			cells[w-1-pos] = glyph(r.state, b.frame)
+		}
+	}
+	return fmt.Sprintf("  %s %s%d/%d%s", strings.Join(cells, ""), dim, done, len(plates), reset)
+}
+
+func buildRows(b *Board) []string {
+	var lines []string
+	for _, r := range b.rows {
+		if r.indent {
+			lines = append(lines, fmt.Sprintf("     %s %s%s%s", glyph(r.state, b.frame), dim, r.name, reset))
+			continue
+		}
+		right := dim + Seconds(r.elapsed()) + reset
 		switch r.state {
 		case Cached:
-			name = "CACHED " + name
-		case Failed:
-			name = red + "ERROR " + name + reset
+			right = teal + "reused" + reset
+		case Pending:
+			right = ""
 		}
-		color := ""
-		if r.state == Done || r.state == Cached {
-			color = blue
-		}
-		lines = append(lines, fmt.Sprintf("%s%s%-70s %6s%s", color, prefix, name, seconds(r.elapsed()), reset))
+		lines = append(lines, fmt.Sprintf("  %s %-64s %s", glyph(r.state, b.frame), r.name, right))
 		if r.state == Running {
 			for _, t := range r.tail {
-				lines = append(lines, dim+" => => # "+t+reset)
+				lines = append(lines, dim+"    ┊ "+t+reset)
 			}
 		}
 	}
 	return lines
 }
 
-func pullFrame(b *Board) []string {
+func pullRows(b *Board) []string {
 	var lines []string
-	if b.title != "" {
-		lines = append(lines, b.title)
-	}
 	for _, r := range b.rows {
-		line := r.name + ": " + r.status
-		if r.state == Running && r.total > 0 {
-			line += " " + bar(r.cur, r.total) + fmt.Sprintf("  %s/%s", human(r.cur), human(r.total))
+		right := dim + r.status + reset
+		switch r.state {
+		case Running:
+			if r.total > 0 {
+				right = meter(r.cur, r.total) + dim + fmt.Sprintf("  %s / %s", human(r.cur), human(r.total)) + reset
+			}
+		case Done:
+			right = dim + human(r.total) + " fetched" + reset
+		case Cached:
+			right = teal + "already here" + reset
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s  %s", glyph(r.state, b.frame), r.name, right))
+	}
+	return lines
+}
+
+func composeRows(b *Board) []string {
+	nameWidth := 0
+	for _, r := range b.rows {
+		nameWidth = max(nameWidth, len([]rune(r.name)))
+	}
+	var lines []string
+	for _, r := range b.rows {
+		indent := "  "
+		if r.indent {
+			indent = "     "
+		}
+		status := r.status
+		color := dim
+		switch r.state {
+		case Done:
+			color = green
+		case Cached:
+			color = teal
+		case Failed:
+			color = red
+		case Running:
+			color = orange
+		}
+		line := fmt.Sprintf("%s%s %-*s  %s%-22s%s", indent, glyph(r.state, b.frame), nameWidth, r.name, color, status, reset)
+		if r.info != "" {
+			line += dim + r.info + reset
 		}
 		lines = append(lines, line)
 	}
 	return lines
 }
 
-func bar(cur, total int64) string {
-	const width = 50
-	n := int(float64(cur) / float64(total) * width)
-	n = min(max(n, 0), width)
-	if n == width {
-		return "[" + strings.Repeat("=", width) + "]"
+func meter(cur, total int64) string {
+	const width = 24
+	full := int(float64(cur) / float64(total) * width * 8)
+	full = min(max(full, 0), width*8)
+	parts := []string{"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
+	s := strings.Repeat("█", full/8)
+	if full/8 < width {
+		s += parts[full%8]
 	}
-	return "[" + strings.Repeat("=", n) + ">" + strings.Repeat(" ", width-n-1) + "]"
+	pad := width - len([]rune(s))
+	return orange + s + reset + dim + strings.Repeat("·", max(pad, 0)) + reset
 }
 
 func human(n int64) string {
 	switch {
 	case n >= 1e9:
-		return fmt.Sprintf("%.2fGB", float64(n)/1e9)
+		return fmt.Sprintf("%.2f GB", float64(n)/1e9)
 	case n >= 1e6:
-		return fmt.Sprintf("%.2fMB", float64(n)/1e6)
+		return fmt.Sprintf("%.1f MB", float64(n)/1e6)
 	case n >= 1e3:
-		return fmt.Sprintf("%.2fkB", float64(n)/1e3)
+		return fmt.Sprintf("%.1f kB", float64(n)/1e3)
 	}
-	return fmt.Sprintf("%dB", n)
+	return fmt.Sprintf("%d B", n)
 }
 
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
+func Human(n int64) string { return human(n) }

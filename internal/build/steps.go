@@ -61,16 +61,30 @@ func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error
 		return false, fmt.Errorf("run needs a base image with a shell, not scratch")
 	}
 	key := cacheKey(st, s)
-	if !b.NoCache {
-		if img, err := cacheGet(key); err == nil {
-			st.img = img
-			return true, nil
+	cfg := st.cfg
+	img, cached, err := b.once("run:"+key, func() (*image.Image, bool, error) {
+		if !b.NoCache {
+			if img, err := cacheGet(key); err == nil {
+				return img, true, nil
+			}
 		}
+		img, err := b.execute(st.img, cfg, s, row)
+		if err != nil {
+			return nil, false, err
+		}
+		return img, false, cachePut(key, img.ID)
+	})
+	if err != nil {
+		return false, err
 	}
+	st.img = img
+	return cached, nil
+}
 
+func (b *Builder) execute(base *image.Image, stcfg image.Config, s project.Step, row *progress.Row) (*image.Image, error) {
 	cfg := container.Config{
-		Image: "build", ImageID: st.img.ID, Cmd: []string{"/bin/sh", "-c", s.Run},
-		Env: st.cfg.Env, WorkDir: st.cfg.WorkingDir, User: st.cfg.User,
+		Image: "build", ImageID: base.ID, Cmd: []string{"/bin/sh", "-c", s.Run},
+		Env: stcfg.Env, WorkDir: stcfg.WorkingDir, User: stcfg.User,
 		Hostname: "kaiten-build", Network: b.Network, Init: true,
 	}
 	for _, dir := range s.Cache {
@@ -78,37 +92,33 @@ func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error
 	}
 	c, err := container.New("", cfg)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer runtime.Remove(container.Dir(c.ID))
 
 	code, err := b.runStep(c, row)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if code != 0 {
-		return false, fmt.Errorf("process \"/bin/sh -c %s\" did not complete successfully: exit code: %d", strings.Join(strings.Fields(s.Run), " "), code)
+		return nil, fmt.Errorf("RUN %s exited with code %d", strings.Join(strings.Fields(s.Run), " "), code)
 	}
 	if c, err = container.Load(c.ID); err != nil {
-		return false, err
+		return nil, err
 	}
 	id, err := runtime.Commit(c, "")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	img, err := image.Get(id)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	img.Config = st.cfg
+	img.Config = stcfg
 	if len(image.TagsOf(img.ID)) == 0 {
 		img.Intermediate = true
 	}
-	if err := image.Save(img); err != nil {
-		return false, err
-	}
-	st.img = img
-	return false, cachePut(key, img.ID)
+	return img, image.Save(img)
 }
 
 func (b *Builder) runStep(c *container.Container, row *progress.Row) (int, error) {
@@ -136,6 +146,10 @@ func (b *Builder) runStep(c *container.Container, row *progress.Row) (int, error
 			runtime.Kill(c, syscall.SIGKILL)
 			runtime.Wait(c, 10*time.Second)
 			return 0, fmt.Errorf("interrupted")
+		case <-b.abort:
+			runtime.Kill(c, syscall.SIGKILL)
+			runtime.Wait(c, 10*time.Second)
+			return 0, errCancelled
 		default:
 		}
 		n, _ := f.Read(buf)

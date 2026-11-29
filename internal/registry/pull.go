@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -42,9 +41,6 @@ type Reporter interface {
 func Ensure(name, policy string, out io.Writer) (*image.Image, error) {
 	if img, ok, err := local(name, policy); ok || err != nil {
 		return img, err
-	}
-	if policy != "always" {
-		fmt.Fprintf(out, "Unable to find image '%s' locally\n", displayName(name))
 	}
 	return Pull(name, out)
 }
@@ -83,23 +79,38 @@ func Pull(name string, out io.Writer) (*image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := progress.NewPullView(out)
-	if !strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") && !strings.Contains(name, "@") {
-		v.Message("Using default tag: latest")
-	}
+	before := cas.Counters()
+	start := time.Now()
+	v := progress.NewPullView(out, "pull "+ref.Name())
 	img, digest, fresh, err := PullWith(name, v)
-	v.Stop()
 	if err != nil {
+		v.Done(false, "could not pull "+ref.Name()+": "+err.Error())
+		v.Stop()
 		return nil, err
 	}
-	fmt.Fprintf(out, "Digest: %s\n", digest)
-	if fresh {
-		fmt.Fprintf(out, "Status: Downloaded newer image for %s\n", ref.Name())
-	} else {
-		fmt.Fprintf(out, "Status: Image is up to date for %s\n", ref.Name())
+	if !fresh {
+		v.Done(true, ref.Name()+" is already up to date", "   digest "+shortDigest(digest))
+		v.Stop()
+		return img, nil
 	}
-	fmt.Fprintln(out, ref.Registry+"/"+ref.Repo+":"+ref.Reference())
+	st := cas.Counters().Since(before)
+	fetched := v.Fetched()
+	summary := fmt.Sprintf("%s · %d layers · %s fetched · %s new on disk", ref.Name(), len(img.Layers), progress.Human(fetched), progress.Human(st.Written))
+	extra := []string{}
+	if st.Reused > 0 {
+		extra = append(extra, fmt.Sprintf("   %s was already stored and reused (%d chunks)", progress.Human(st.ReusedBytes), st.Reused))
+	}
+	extra = append(extra, "   digest "+shortDigest(digest)+" · "+progress.Seconds(time.Since(start)))
+	v.Done(true, summary, extra...)
+	v.Stop()
 	return img, nil
+}
+
+func shortDigest(d string) string {
+	if len(d) > 19 {
+		return d[:19] + "…"
+	}
+	return d
 }
 
 func PullWith(name string, rep Reporter) (*image.Image, string, bool, error) {
@@ -118,7 +129,6 @@ func PullWith(name string, rep Reporter) (*image.Image, string, bool, error) {
 	if err != nil {
 		return nil, "", false, err
 	}
-	rep.Message(ref.Reference() + ": Pulling from " + ref.Repo)
 
 	fresh := false
 	img, err := image.Get(m.Config.Digest)

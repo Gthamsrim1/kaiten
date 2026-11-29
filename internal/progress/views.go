@@ -14,31 +14,49 @@ type Layer struct {
 	compose bool
 }
 
-func (l *Layer) Waiting() { l.row.Status("Waiting") }
+func (l *Layer) Waiting() { l.row.Status("waiting") }
 
 func (l *Layer) Downloading(cur, total int64) {
 	if l.row.state != Running {
-		l.row.Start("Downloading")
+		l.row.Start("fetching")
 	}
 	l.row.Bytes(cur, total)
 	if l.compose {
-		l.row.b.mu.Lock()
-		l.row.status = fmt.Sprintf("Downloading %s/%s", human(cur), human(total))
-		l.row.b.mu.Unlock()
+		l.row.Info(fmt.Sprintf("%s / %s", human(cur), human(total)))
 	}
 }
 
-func (l *Layer) Exists() { l.row.Finish(Done, "Already exists") }
-func (l *Layer) Done()   { l.row.Finish(Done, "Pull complete") }
+func (l *Layer) Exists() { l.row.Finish(Cached, "already here") }
+
+func (l *Layer) Done() {
+	l.row.Info("")
+	l.row.Finish(Done, "fetched")
+}
 
 type PullView struct{ *Board }
 
-func NewPullView(out io.Writer) *PullView { return &PullView{New(out, Pull, "")} }
+func NewPullView(out io.Writer, title string) *PullView {
+	return &PullView{New(out, Pull, title)}
+}
 
-func (v *PullView) Message(s string) { v.Printf("%s\n", s) }
+func (v *PullView) Message(string) {}
+
+func (b *Board) Fetched() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var n int64
+	for _, r := range b.rows {
+		if r.state == Done {
+			n += r.total
+		}
+	}
+	return n
+}
 
 func (v *PullView) Layer(id string, size int64) *Layer {
-	return &Layer{row: v.Add(id, "Pulling fs layer")}
+	r := v.Add(id, "queued")
+	r.total = size
+	return &Layer{row: r}
 }
 
 type SubPull struct {
@@ -53,7 +71,9 @@ func (v *SubPull) Message(string) {}
 func (v *SubPull) Layer(id string, size int64) *Layer {
 	name := id
 	if !v.compose {
-		name = "sha256:" + id
+		name = "layer " + id
 	}
-	return &Layer{row: v.b.Sub(name, "Pulling fs layer"), compose: v.compose}
+	r := v.b.Sub(name, "queued")
+	r.total = size
+	return &Layer{row: r, compose: v.compose}
 }

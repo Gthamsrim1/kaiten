@@ -36,7 +36,7 @@ func TestCommitSaveLoad(t *testing.T) {
 	if strings.Contains(ok(t, "images"), "committed") {
 		t.Error("rmi left the image")
 	}
-	if out := ok(t, "load", "-i", archive); !strings.Contains(out, "Loaded image: committed:v1") {
+	if out := ok(t, "load", "-i", archive); !strings.Contains(out, "● loaded committed:v1") {
 		t.Errorf("load printed %q", out)
 	}
 	f, _ := os.Open(archive)
@@ -80,7 +80,7 @@ func TestImageCommands(t *testing.T) {
 			t.Errorf("images misses %q:\n%s", want, list)
 		}
 	}
-	if out := ok(t, "rmi", "alias:one"); !strings.Contains(out, "Untagged: alias:one") || strings.Contains(out, "Deleted") {
+	if out := ok(t, "rmi", "alias:one"); !strings.Contains(out, "○ untagged alias:one") || strings.Contains(out, "removed image") {
 		t.Errorf("rmi of one of several tags: %q", out)
 	}
 	ok(t, "rmi", "registry.example:5000/team/alias:two")
@@ -91,7 +91,7 @@ func TestImageCommands(t *testing.T) {
 	ok(t, "create", "--name", "holder", "--network", "none", image, "true")
 	defer k(t, "", "rm", "-f", "holder")
 	ok(t, "tag", image, "extra:tag")
-	if out := ok(t, "rmi", "extra:tag"); !strings.Contains(out, "Untagged: extra:tag") {
+	if out := ok(t, "rmi", "extra:tag"); !strings.Contains(out, "○ untagged extra:tag") {
 		t.Errorf("untagging an in-use image: %q", out)
 	}
 	if r := k(t, "", "rmi", image); r.code == 0 || !strings.Contains(r.err, "used by container") {
@@ -99,10 +99,10 @@ func TestImageCommands(t *testing.T) {
 	}
 
 	df := ok(t, "system", "df")
-	if !strings.Contains(df, "Images") || !strings.Contains(df, "ON DISK") {
+	if !strings.Contains(df, "images") || !strings.Contains(df, "on disk") {
 		t.Errorf("system df:\n%s", df)
 	}
-	if out := ok(t, "info"); !strings.Contains(out, "Rootless") {
+	if out := ok(t, "info"); !strings.Contains(out, "rootless") {
 		t.Errorf("info: %s", out)
 	}
 	if out := ok(t, "version"); !strings.HasPrefix(out, "kaiten ") {
@@ -131,7 +131,7 @@ func TestPrune(t *testing.T) {
 	ok(t, "tag", image, "prunable:1")
 	ok(t, "rmi", "prunable:1")
 	out := ok(t, "system", "prune")
-	if !strings.Contains(out, "Deleted container: done") {
+	if !strings.Contains(out, "○ removed container done") {
 		t.Errorf("system prune: %s", out)
 	}
 	if strings.Contains(ok(t, "ps", "-a"), "done") {
