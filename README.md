@@ -14,7 +14,7 @@ Kaiten is a daemonless, rootless container engine that runs Docker images. It ru
 
 It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker and Podman are still faster at the first full read of a large file in a fresh container, and Podman uses less memory per running container (see below).
 
-> **Project Status:** Beta (v0.4.0)
+> **Project Status:** Beta (v0.5.0)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
@@ -67,7 +67,7 @@ With a package manager, which also installs the dependencies and keeps kaiten up
 | mise, eget, ubi | `mise use -g ubi:Gthamsrim1/kaiten`, `eget Gthamsrim1/kaiten` |
 | Go | `CGO_ENABLED=0 go install github.com/Gthamsrim1/kaiten/cmd/kaiten@latest` |
 | From Docker | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` |
-| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.4.0` |
+| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.5.0` |
 | Dev containers | `"features": {"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}}` |
 
 Each release publishes to all of these automatically, except Alpine, which needs the package from the release page until it is accepted into aports. Releases are signed with the key in [packaging/kaiten-release.asc](packaging/kaiten-release.asc). [packaging/README.md](packaging/README.md) covers how they are built and how to package kaiten for a distribution.
@@ -98,10 +98,12 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 |---|---|
 | Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit` |
 | Images | `pull push images rmi tag import save load login logout image prune` |
-| Projects | `build up down` (from `kaiten.yml`, see below) |
+| Projects | `build up down` (from `kaiten.yml` or a Compose file, see below) |
 | System | `volume create/ls/rm/inspect/prune`, `system df/prune/info/check`, `doctor`, `self-update`, `version` |
 
 `run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt -l --stop-signal --stop-timeout --pull`.
+
+`-p HOST:CONTAINER` publishes on the host's IPv4 addresses; add `-p [::]:HOST:CONTAINER` for IPv6 (see [Ports and IPv6](docs/kaiten-yml.md#ports-and-ipv6)).
 
 `kaiten save` writes docker-archive tarballs that `docker load` accepts, and `kaiten load` reads `docker save` output. `kaiten login` and pulls also reuse existing `docker login` credentials.
 
@@ -155,6 +157,10 @@ How it differs from Docker, and why:
 Variables `${VAR}` and `${VAR:-default}` come from the environment and a `.env` file next to `kaiten.yml`. Ignore files are `.kaitenignore` or `.dockerignore`.
 
 See [docs/kaiten-yml.md](docs/kaiten-yml.md) for every field.
+
+### Compose files
+
+`kaiten up`, `down` and `build` also read `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` when there is no `kaiten.yml`, or any file named with `-f` whose name contains `compose`. Images, builds from a Dockerfile, environment, env files, ports, volumes, tmpfs, `depends_on` (with `service_healthy` waiting on the healthcheck and its timings), restart policies, resource limits and profiles are supported. Keys kaiten does not support are ignored with a warning. Services share one network, so each needs its own port; see [Compose files](docs/kaiten-yml.md#compose-files).
 
 ### Dockerfiles
 

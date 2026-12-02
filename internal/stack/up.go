@@ -6,9 +6,11 @@ package stack
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
+	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
@@ -131,7 +134,7 @@ func (s *Stack) upService(name string, img *image.Image, network string, c *cont
 	if _, err := runtime.Start(c, false); err != nil {
 		return fmt.Errorf("service %s: %w", name, err)
 	}
-	if svc.Ready == "" {
+	if svc.Ready.Cmd == "" {
 		row.Finish(progress.Done, "started")
 		return nil
 	}
@@ -208,9 +211,22 @@ func (s *Stack) createVolumes(board *progress.Board, order []string) {
 	}
 }
 
-func (s *Stack) waitReady(name string, c *container.Container, check string) error {
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+func (s *Stack) waitReady(name string, c *container.Container, check project.Check) error {
+	interval, timeout := check.Interval, check.Timeout
+	if interval == 0 {
+		interval = 250 * time.Millisecond
+	}
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	startInterval := check.StartInterval
+	if startInterval == 0 {
+		startInterval = interval
+	}
+	start := time.Now()
+	deadline := start.Add(check.StartPeriod + max(2*time.Minute, time.Duration(check.Retries+1)*interval))
+	failures := 0
+	for {
 		c, err := container.Load(c.ID)
 		if err != nil {
 			return err
@@ -218,13 +234,26 @@ func (s *Stack) waitReady(name string, c *container.Container, check string) err
 		if c.State.Status != container.Running {
 			return fmt.Errorf("service %s exited while waiting to be ready (see kaiten logs %s)", name, c.Name)
 		}
-		code, err := runtime.Exec(c, runtime.ExecOptions{Cmd: []string{"/bin/sh", "-c", check + " >/dev/null 2>&1"}})
+		starting := time.Since(start) < check.StartPeriod
+		code, err := runtime.Exec(c, runtime.ExecOptions{Cmd: []string{"/bin/sh", "-c", check.Cmd + " >/dev/null 2>&1"}, Timeout: timeout})
 		if err == nil && code == 0 {
 			return nil
 		}
-		time.Sleep(250 * time.Millisecond)
+		if !starting {
+			failures++
+			if check.Retries > 0 && failures >= check.Retries {
+				return fmt.Errorf("service %s is unhealthy: %s failed %d times in a row (see kaiten logs %s)", name, check.Cmd, failures, c.Name)
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("service %s was not ready after %s: %s", name, time.Since(start).Round(time.Second), check.Cmd)
+		}
+		if starting {
+			time.Sleep(startInterval)
+		} else {
+			time.Sleep(interval)
+		}
 	}
-	return fmt.Errorf("service %s was not ready after 2 minutes: %s", name, check)
 }
 
 func (s *Stack) Stop() {
@@ -348,7 +377,7 @@ func portInfo(ports []container.Port) string {
 		if host == "" {
 			host = "0.0.0.0"
 		}
-		spec := fmt.Sprintf("%s:%d → %d", host, p.HostPort, p.ContainerPort)
+		spec := fmt.Sprintf("%s → %d", net.JoinHostPort(host, strconv.Itoa(p.HostPort)), p.ContainerPort)
 		if p.Proto == "udp" {
 			spec += "/udp"
 		}
@@ -372,7 +401,7 @@ func (s *Stack) endpoints(order []string) []string {
 				addr = fmt.Sprintf("localhost:%d", p.HostPort)
 				note = "also reachable from your network"
 			} else if p.HostIP != "127.0.0.1" {
-				addr, note = fmt.Sprintf("%s:%d", p.HostIP, p.HostPort), ""
+				addr, note = net.JoinHostPort(p.HostIP, strconv.Itoa(p.HostPort)), ""
 			}
 			line := fmt.Sprintf("   %-*s  → %s", width, n, addr)
 			if note != "" {

@@ -56,6 +56,8 @@ func TestCopyFromContext(t *testing.T) {
 		{Copy: "*.txt /docs/"},
 		{Copy: "--chown=1000:50 a.txt /owned"},
 		{Copy: "a.txt rel/renamed.txt"},
+		{Copy: "a.txt ."},
+		{Copy: "b.txt rel/.."},
 	}, Cmd: project.Strings{"python", "main.py"}, Expose: []string{"8000"}, Labels: map[string]string{"k": "v"}}
 	b := builder(t, dir, map[string]*project.Recipe{"app": r})
 	img, err := b.Build("app")
@@ -63,7 +65,7 @@ func TestCopyFromContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := tree(t, img)
-	for _, p := range []string{"app/main.py", "app/pkg/mod.py", "docs/a.txt", "docs/b.txt", "owned", "app/rel/renamed.txt"} {
+	for _, p := range []string{"app/main.py", "app/pkg/mod.py", "docs/a.txt", "docs/b.txt", "owned", "app/rel/renamed.txt", "app/a.txt", "app/b.txt"} {
 		if layer.Lookup(root, p) == nil {
 			t.Errorf("missing %s", p)
 		}

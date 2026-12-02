@@ -7,8 +7,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -155,7 +157,7 @@ func portList(c *container.Container) string {
 		if host == "" {
 			host = "0.0.0.0"
 		}
-		spec := fmt.Sprintf("%s:%d → %d", host, p.HostPort, p.ContainerPort)
+		spec := fmt.Sprintf("%s → %d", net.JoinHostPort(host, strconv.Itoa(p.HostPort)), p.ContainerPort)
 		if p.Proto == "udp" {
 			spec += "/udp"
 		}

@@ -29,6 +29,9 @@ func loadStack(file string) *stack.Stack {
 	if err != nil {
 		fatal(err)
 	}
+	for _, w := range f.Warnings {
+		fmt.Fprintf(os.Stderr, "kaiten: %s: %s\n", filepath.Base(file), w)
+	}
 	return &stack.Stack{File: f, Out: os.Stderr}
 }
 
@@ -213,12 +216,12 @@ func defaultFile(f string) string {
 	if f != "" {
 		return f
 	}
-	for _, name := range []string{"kaiten.yml", "kaiten.yaml"} {
+	for _, name := range append([]string{"kaiten.yml", "kaiten.yaml"}, project.ComposeFiles...) {
 		if _, err := os.Stat(name); err == nil {
 			return name
 		}
 	}
-	fatalf("no kaiten.yml in the current directory (use -f)")
+	fatalf("no kaiten.yml or compose.yaml in the current directory (use -f)")
 	return ""
 }
 

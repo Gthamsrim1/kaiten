@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/passwd"
@@ -31,6 +33,7 @@ type ExecOptions struct {
 	Tty         bool
 	Interactive bool
 	Detach      bool
+	Timeout     time.Duration
 }
 
 func Exec(c *container.Container, o ExecOptions) (int, error) {
@@ -103,12 +106,24 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 			cmd.Stdin = os.Stdin
 		}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if o.Timeout > 0 {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
 	}
 
 	if err := cmd.Start(); err != nil {
 		return 126, err
 	}
 	specR.Close()
+	var timedOut atomic.Bool
+	if o.Timeout > 0 && !o.Detach {
+		timer := time.AfterFunc(o.Timeout, func() {
+			timedOut.Store(true)
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			cmd.Process.Kill()
+		})
+		defer timer.Stop()
+	}
 	es := pid1.ExecSpec{Pid: c.State.Pid, JoinNet: c.Config.Network != "host", Config: c.Config,
 		User: u, WorkDir: wd, Cmd: o.Cmd, Env: env}
 	if dir, err := CgroupDir(c); err == nil {
@@ -137,6 +152,9 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 
 	err = cmd.Wait()
 	<-attached
+	if timedOut.Load() {
+		return 124, nil
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return exit.ExitCode(), nil

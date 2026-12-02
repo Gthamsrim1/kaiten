@@ -49,8 +49,9 @@ func TestPortArgs(t *testing.T) {
 		{HostIP: "127.0.0.1", HostPort: 5433, ContainerPort: 5432, Proto: "tcp"},
 		{HostIP: "127.0.0.1", HostPort: 8025, ContainerPort: 8025, Proto: "tcp"},
 		{HostPort: 53, ContainerPort: 53, Proto: "udp"},
+		{HostIP: "::", HostPort: 8080, ContainerPort: 80, Proto: "tcp"},
 	})
-	want := []string{"-t", "8080:80", "-t", "127.0.0.1/5433:5432", "-t", "127.0.0.1/8025:8025", "-u", "53:53"}
+	want := []string{"-t", "0.0.0.0/8080:80", "-t", "127.0.0.1/5433:5432", "-t", "127.0.0.1/8025:8025", "-t", "::/8080:80", "-u", "0.0.0.0/53:53"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("args %q", got)
 	}
