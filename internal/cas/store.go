@@ -113,6 +113,10 @@ func (s *Store) PutHashed(h [32]byte, data []byte) error {
 		tmp.Close()
 		return err
 	}
+	if err := unix.Fdatasync(int(tmp.Fd())); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -123,6 +127,21 @@ func (s *Store) ReadAt(h [32]byte, size uint32, off int64, dst []byte) (int, err
 	b, err := s.acquire(h, size)
 	if err != nil {
 		return 0, err
+	}
+	defer b.release()
+	if off >= int64(len(b.data)) {
+		return 0, nil
+	}
+	return copy(dst, b.data[off:]), nil
+}
+
+func (s *Store) ReadAtUncached(h [32]byte, size uint32, off int64, dst []byte) (int, error) {
+	b, ok := s.cache.get(h)
+	if !ok {
+		var err error
+		if b, err = s.load(h, size); err != nil {
+			return 0, err
+		}
 	}
 	defer b.release()
 	if off >= int64(len(b.data)) {
@@ -220,7 +239,11 @@ func (s *Store) load(h [32]byte, size uint32) (*chunkBuf, error) {
 	b := newBuf(int(size))
 	if b.data, err = decodeInto(raw, b.data); err != nil {
 		b.release()
-		return nil, fmt.Errorf("chunk %x: %w", h[:6], err)
+		return nil, fmt.Errorf("chunk %x: %w: %v", h[:6], ErrCorrupt, err)
+	}
+	if len(b.data) != int(size) {
+		b.release()
+		return nil, fmt.Errorf("chunk %x: %w: %d bytes, want %d", h[:6], ErrCorrupt, len(b.data), size)
 	}
 	return b, nil
 }

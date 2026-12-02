@@ -23,11 +23,14 @@ const ExecFD = 4
 
 func Main(id string) error {
 	goruntime.LockOSThread()
+	hideExe()
 	unix.CloseOnExec(ExecFD)
 
-	if _, err := io.ReadFull(os.NewFile(3, "go"), make([]byte, 1)); err != nil {
+	start := os.NewFile(3, "go")
+	if _, err := io.ReadFull(start, make([]byte, 1)); err != nil {
 		return fmt.Errorf("aborted before start")
 	}
+	start.Close()
 
 	c, err := container.Load(id)
 	if err != nil {
@@ -65,10 +68,8 @@ func Main(id string) error {
 	}
 	env := environ(cfg, u)
 
-	if !cfg.Privileged {
-		if err := dropCaps(cfg.CapAdd, cfg.CapDrop); err != nil {
-			return err
-		}
+	if err := confine(cfg); err != nil {
+		return err
 	}
 
 	if cfg.WorkDir != "" {

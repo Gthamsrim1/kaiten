@@ -1,31 +1,39 @@
 # footprint
 
-_2026-11-29T18:35Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.3.2_
+_2026-12-02T14:25Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.4.0_
 
 ## Install size
 
 | | MB |
 |---|---:|
-| kaiten (one static binary) | 9.1 |
+| kaiten (one binary) | 9.2 |
 | docker (docker dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init ctr docker-buildx ) | 264.7 |
+| docker-rootless (docker dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init ctr rootlesskit slirp4netns docker-buildx dockerd-rootless.sh ) | 274.9 |
+| podman (podman conmon runc catatonit aardvark-dns netavark netavark-connection-tester netavark-dhcp-proxy-client catatonit podman-testing quadlet rootlessport ) | 113.4 |
 
 ## Idle memory (no containers running)
 
-| | RSS MB |
-|---|---:|
-| kaiten | 0 (no daemon) |
-| docker (dockerd + containerd) | 281.7 |
+| | RSS MB | processes |
+|---|---:|---|
+| kaiten | 0 | none |
+| docker | 148.7 | containerd, dockerd |
+| docker-rootless | 190.5 | containerd, dockerd, exe, rootlesskit, slirp4netns |
+| podman | 0.7 | catatonit |
 
-## One idle container (alpine sleep)
+## One idle container (alpine sleep, measured after 12 s)
 
-| | runtime RSS MB | runtime PSS MB | container process RSS MB |
-|---|---:|---:|---:|
-| kaiten (shim, includes the FUSE image server) | 22.4 | 17.5 | 0.9 |
-| docker (containerd-shim; daemons grew 0.1 MB) | 17.1 | n/a (root) | 1.0 |
-
-## 10 concurrent containers (alpine sleep)
-
-| | start all (ms) | runtime RSS MB total | per container MB | stop+remove all (ms) |
+| | runtime RSS MB | runtime PSS MB | container process RSS MB | daemons grew MB |
 |---|---:|---:|---:|---:|
-| kaiten (PSS of shims) | 816 | 100.7 | 10.1 | 528 |
-| docker (RSS of shims + daemon growth, plus 284.2 MB of daemons) | 2240 | 171.6 | 17.2 | 211 |
+| kaiten (shim, includes the FUSE image server) | 13.6 | 8.6 | 0.9 | 0 |
+| docker (containerd-shim) | 21.1 | n/a (root) | 0.9 | 0.4 |
+| docker-rootless (containerd-shim) | 21.0 | 19.4 | 1.0 | 0.6 |
+| podman (conmon) | 2.1 | 0.4 | 1.0 | 0.0 |
+
+## 10 concurrent containers (alpine sleep, memory measured after 12 s)
+
+| | start all (ms) | runtime MB total | per container MB | stop+remove all (ms) |
+|---|---:|---:|---:|---:|
+| kaiten (PSS of shims) | 774 | 51.1 | 5.1 | 65 |
+| docker (RSS of runtime processes + daemon growth, plus 162.8 MB of daemons) | 2216 | 212.4 | 21.2 | 184 |
+| docker-rootless (PSS of runtime processes + daemon growth, plus 202.2 MB of daemons) | 2358 | 89.9 | 9.0 | 187 |
+| podman (PSS of runtime processes + daemon growth, plus 0.7 MB of daemons) | 2384 | 2.8 | 0.3 | 477 |

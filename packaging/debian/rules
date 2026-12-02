@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+export CGO_ENABLED = 0
+export GOFLAGS = -mod=vendor -trimpath
+export GOTOOLCHAIN = local
+export GOCACHE = $(CURDIR)/debian/.gocache
+export PATH := /usr/lib/go-1.26/bin:$(PATH)
+include /usr/share/dpkg/pkg-info.mk
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	go build -ldflags "-s -w -X main.version=$(DEB_VERSION_UPSTREAM)" -o kaiten ./cmd/kaiten
+
+override_dh_auto_install:
+	install -Dm755 kaiten debian/kaiten/usr/bin/kaiten
+	install -Dm644 packaging/apparmor/kaiten debian/kaiten/etc/apparmor.d/kaiten
+
+override_dh_auto_test override_dh_auto_clean override_dh_dwz:

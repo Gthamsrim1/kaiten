@@ -92,7 +92,7 @@ func removeVolume(n string) {
 
 func cmdSystem(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: kaiten system df|prune|info")
+		fatalf("usage: kaiten system df|prune|info|check")
 	}
 	switch args[0] {
 	case "df":
@@ -109,6 +109,8 @@ func cmdSystem(args []string) {
 		cmdImagePrune(args[1:])
 	case "info":
 		cmdInfo()
+	case "check":
+		systemCheck(args[1:])
 	default:
 		fatalf("unknown system command %q", args[0])
 	}

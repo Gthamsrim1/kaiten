@@ -2,84 +2,73 @@
 source "$(dirname "$0")/lib.sh"
 report lifecycle
 cleanup_kaiten
+cleanup_engines lc lcx
 for img in alpine python:3-alpine node:22-alpine; do
 	k pull "$img" >/dev/null
-	have_docker && docker pull -q "$img" >/dev/null
+	for e in "${ENGINES[@]}"; do eng "$e" pull -q "$img" >/dev/null; done
 done
-
-row() {
-	echo "| $1 | $2 | ${3:-n/a} |"
-}
-both() {
-	if have_docker; then
-		hf "$1" --warmup 2 "$2" "$3" | paste -sd' '
-	else
-		hf "$1" --warmup 2 "$2"
-	fi
-}
 
 echo "## Latency (ms, mean ± stddev of $RUNS runs, --network none)"
 echo
-echo "| operation | kaiten | docker |"
-echo "|---|---:|---:|"
-for spec in \
-	"run_true|run --rm --network none alpine true" \
-	"run_echo_init|run --rm --network none --init alpine echo hi" \
-	"run_python|run --rm --network none python:3-alpine python -c pass" \
-	"run_node|run --rm --network none node:22-alpine node -e 0"; do
-	name=${spec%%|*}
-	args=${spec#*|}
-	read -r a b <<<"$(both "$name" "$K $args" "docker $args" | sed 's/ ± /±/g')"
-	row "\`$args\`" "${a/±/ ± }" "${b/±/ ± }"
+header operation
+for args in \
+	"run --rm --network none alpine true" \
+	"run --rm --network none --init alpine echo hi" \
+	"run --rm --network none python:3-alpine python -c pass" \
+	"run --rm --network none node:22-alpine node -e 0"; do
+	echo "| \`$args\` | $(hf_all "run_$(echo "$args" | tr -c 'a-z0-9' _)" "$args" --warmup 2) |"
 done
 
-for rt in kaiten docker; do
-	[ "$rt" = docker ] && ! have_docker && continue
-	bin=$K
-	[ "$rt" = docker ] && bin=docker
-	c=() s=() r=()
+crud() {
+	local c=() s=() r=() t
 	for i in $(seq "$RUNS"); do
-		t=$(now_ms); "$bin" create --name lc --network none alpine true >/dev/null 2>&1; c+=($(($(now_ms) - t)))
-		t=$(now_ms); "$bin" start -a lc >/dev/null 2>&1; s+=($(($(now_ms) - t)))
-		t=$(now_ms); "$bin" rm lc >/dev/null 2>&1; r+=($(($(now_ms) - t)))
+		t=$(now_ms); $1 create --name lc --network none alpine true >/dev/null 2>&1; c+=($(($(now_ms) - t)))
+		t=$(now_ms); $1 start -a lc >/dev/null 2>&1; s+=($(($(now_ms) - t)))
+		t=$(now_ms); $1 rm lc >/dev/null 2>&1; r+=($(($(now_ms) - t)))
 	done
-	declare "create_$rt=$(printf '%s\n' "${c[@]}" | median)"
-	declare "start_$rt=$(printf '%s\n' "${s[@]}" | median)"
-	declare "rm_$rt=$(printf '%s\n' "${r[@]}" | median)"
+	echo "$(printf '%s\n' "${c[@]}" | median) $(printf '%s\n' "${s[@]}" | median) $(printf '%s\n' "${r[@]}" | median)"
+}
+declare -A cr st rm_
+for rt in kaiten "${ENGINES[@]}"; do
+	cmd=$K
+	[ "$rt" = kaiten ] || cmd=$(ecmd "$rt")
+	read -r "cr[$rt]" "st[$rt]" "rm_[$rt]" <<<"$(crud "$cmd")"
 done
-row "\`create\` (median)" "$create_kaiten" "${create_docker:-}"
-row "\`start -a\` of \`true\` (median)" "$start_kaiten" "${start_docker:-}"
-row "\`rm\` (median)" "$rm_kaiten" "${rm_docker:-}"
+row_of() {
+	local -n m=$2
+	local out=() rt
+	for rt in kaiten "${ENGINES[@]}"; do out+=("${m[$rt]}"); done
+	cells "$1" "${out[@]}"
+}
+row_of "\`create\` (median)" cr
+row_of "\`start -a\` of \`true\` (median)" st
+row_of "\`rm\` (median)" rm_
 
 k run -d --name lcx --network none --init alpine sleep 600 >/dev/null
-have_docker && docker run -d --name lcx --network none --init alpine sleep 600 >/dev/null
-for spec in "exec|exec lcx true" "ps|ps -a" "inspect|inspect lcx" "logs|logs lcx" "images|images"; do
-	name=${spec%%|*}
-	args=${spec#*|}
-	read -r a b <<<"$(both "cli_$name" "$K $args" "docker $args" | sed 's/ ± /±/g')"
-	row "\`$args\`" "${a/±/ ± }" "${b/±/ ± }"
+for e in "${ENGINES[@]}"; do eng "$e" run -d --name lcx --network none --init alpine sleep 600 >/dev/null; done
+for args in "exec lcx true" "ps -a" "inspect lcx" "logs lcx" "images"; do
+	echo "| \`$args\` | $(hf_all "cli_${args%% *}" "$args" --warmup 2) |"
 done
 
-st=() sd=()
-for i in $(seq 5); do
-	t=$(now_ms); "$K" stop lcx >/dev/null; st+=($(($(now_ms) - t)))
-	"$K" start lcx >/dev/null 2>&1
-	if have_docker; then
-		t=$(now_ms); docker stop lcx >/dev/null; sd+=($(($(now_ms) - t)))
-		docker start lcx >/dev/null
-	fi
+twostep() {
+	local t=() s
+	for i in $(seq 5); do
+		s=$(now_ms); $1 "$2" lcx >/dev/null; t+=($(($(now_ms) - s)))
+		$1 "$3" lcx >/dev/null 2>&1
+		[ "${4:-}" = both ] && t[-1]=$(($(now_ms) - s))
+	done
+	printf '%s\n' "${t[@]}" | median
+}
+stops=() pauses=()
+for rt in kaiten "${ENGINES[@]}"; do
+	cmd=$K
+	[ "$rt" = kaiten ] || cmd=$(ecmd "$rt")
+	stops+=("$(twostep "$cmd" stop start)")
+	pauses+=("$(twostep "$cmd" pause unpause both)")
 done
-row "\`stop\` (--init, median of 5)" "$(printf '%s\n' "${st[@]}" | median)" "$( [ ${#sd[@]} -gt 0 ] && printf '%s\n' "${sd[@]}" | median)"
-
-pt=() pd=()
-for i in $(seq 5); do
-	t=$(now_ms); "$K" pause lcx >/dev/null; "$K" unpause lcx >/dev/null; pt+=($(($(now_ms) - t)))
-	if have_docker; then
-		t=$(now_ms); docker pause lcx >/dev/null; docker unpause lcx >/dev/null; pd+=($(($(now_ms) - t)))
-	fi
-done
-row "\`pause\` + \`unpause\` (median of 5)" "$(printf '%s\n' "${pt[@]}" | median)" "$( [ ${#pd[@]} -gt 0 ] && printf '%s\n' "${pd[@]}" | median)"
+cells "\`stop\` (--init, median of 5)" "${stops[@]}"
+cells "\`pause\` + \`unpause\` (median of 5)" "${pauses[@]}"
 
 "$K" rm -f lcx >/dev/null
-have_docker && docker rm -f lcx >/dev/null
+for e in "${ENGINES[@]}"; do eng "$e" rm -f lcx >/dev/null; done
 true

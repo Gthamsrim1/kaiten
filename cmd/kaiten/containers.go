@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
@@ -174,13 +175,21 @@ func memory(c *container.Container) string {
 }
 
 func eachContainer(names []string, fn func(c *container.Container) error) {
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, n := range names {
+		wg.Go(func() {
+			c, err := container.Find(n)
+			if err == nil {
+				err = fn(c)
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
 	failed := false
-	for _, n := range names {
-		c, err := container.Find(n)
-		if err == nil {
-			err = fn(c)
-		}
-		if err != nil {
+	for i, n := range names {
+		if err := errs[i]; err != nil {
 			fmt.Fprintln(os.Stderr, "kaiten:", err)
 			failed = true
 			continue

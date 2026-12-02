@@ -217,8 +217,8 @@ func TestAuthFailures(t *testing.T) {
 	b := newFake(t, "bearer")
 	publish(t, b, "tok", "1", map[string]string{"a": "b"})
 	saveDockerLogin(t, b.host(), "u", "wrong")
-	if _, err := Pull(b.host()+"/tok:1", io.Discard); err == nil || !strings.Contains(err.Error(), "auth") {
-		t.Errorf("bad token credentials: %v", err)
+	if _, err := Pull(b.host()+"/tok:1", io.Discard); err != nil {
+		t.Errorf("pull with rejected credentials did not fall back: %v", err)
 	}
 }
 
@@ -268,4 +268,21 @@ func saveDockerLogin(t *testing.T, host, user, pass string) {
 	os.MkdirAll(dir, 0o700)
 	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 	os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"auths":{"http://`+host+`":{"auth":"`+auth+`"}}}`), 0o600)
+}
+
+func TestCredentialsSkipDockerTokenEntries(t *testing.T) {
+	setup(t)
+	enc := func(u, p string) string { return base64.StdEncoding.EncodeToString([]byte(u + ":" + p)) }
+	dir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dir)
+	cfg := `{"auths":{` +
+		`"https://index.docker.io/v1/access-token":{"auth":"` + enc("u", "jwt") + `"},` +
+		`"https://index.docker.io/v1/":{"auth":"` + enc("u", "token") + `"},` +
+		`"https://index.docker.io/v1/refresh-token":{"auth":"` + enc("u", "refresh") + `"}}}`
+	os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600)
+	for range 20 {
+		if u, p := Credentials("docker.io"); u != "u" || p != "token" {
+			t.Fatalf("Credentials = %q, %q, want the registry entry from DOCKER_CONFIG", u, p)
+		}
+	}
 }

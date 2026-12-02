@@ -1,14 +1,19 @@
 # Kaiten Benchmarks
 
-Reproducible benchmarks comparing kaiten with Docker on the same machine.
+Reproducible benchmarks comparing kaiten with Docker, rootless Docker and
+Podman on the same machine.
 Results are written to `bench/results/` (markdown and hyperfine JSON).
 
 ## Requirements
 
 - a built `kaiten` (built automatically if missing)
 - `hyperfine`, `python3`, `curl`
-- Docker with `docker compose` and BuildKit, for the comparisons (each suite
-  still runs kaiten alone without Docker)
+- any of the engines to compare with; each suite runs kaiten alone when none
+  is reachable:
+  - `docker`: Docker with `docker compose` and BuildKit
+  - `docker-rootless`: the `rootless` docker context that
+    `dockerd-rootless-setuptool.sh install` creates (needs `rootlesskit`)
+  - `podman`: Podman, plus `podman-compose` for the compose suite
 
 ```bash
 sudo apt install hyperfine
@@ -19,11 +24,14 @@ sudo apt install hyperfine
 ```bash
 bench/run_all.sh                       # every suite, writes results/summary.md
 bench/run_all.sh lifecycle io          # selected suites
-DOCKER_COLD_PULL=1 bench/run_all.sh pull   # also `docker rmi` the pull images first
+COLD_PULL=1 bench/run_all.sh pull      # also `rmi` the pull images in every engine first
+ENGINES="podman" bench/run_all.sh      # compare with a subset of engines
 ```
 
 kaiten uses `$KAITEN_ROOT` (default `~/.cache/kaiten-bench`), never your real
-store. `RUNS` sets hyperfine runs (default 10). Temporary stores, build
+store. `RUNS` sets hyperfine runs (default 10). `SETTLE` sets how long the
+footprint suite waits before reading memory (default 12 s, as the compose
+suite does). Temporary stores, build
 contexts and datasets go to `$BENCH_TMP` (default `~/.cache/kaiten-bench-tmp`)
 rather than `/tmp`, because `/tmp` is often tmpfs while Docker's store is on
 disk; keep both on the same filesystem for a fair comparison.

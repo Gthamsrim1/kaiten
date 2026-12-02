@@ -4,39 +4,58 @@ report pull
 IMAGES=(${IMAGES:-alpine nginx:alpine python:3-alpine redis:alpine postgres:16-alpine node:22-alpine})
 
 export KAITEN_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/kaiten-pull.XXXX")
-trap 'rm -rf "$KAITEN_ROOT"' EXIT
 
-if have_docker && [ "${DOCKER_COLD_PULL:-0}" = 1 ]; then
-	docker rmi "${IMAGES[@]}" >/dev/null 2>&1 || true
-fi
-pulled=()
-have_docker && trap 'rm -rf "$KAITEN_ROOT"; [ ${#pulled[@]} -gt 0 ] && docker rmi "${pulled[@]}" >/dev/null 2>&1' EXIT
-dbefore=0
-have_docker && dbefore=$(docker_images_mb)
+COLD_PULL=${COLD_PULL:-${DOCKER_COLD_PULL:-0}}
+declare -A before total pulled
+cleanup() {
+	rm -rf "$KAITEN_ROOT"
+	for e in "${ENGINES[@]}"; do
+		[ -n "${pulled[$e]:-}" ] && eng "$e" rmi ${pulled[$e]} >/dev/null 2>&1
+	done
+	true
+}
+trap cleanup EXIT
+for e in "${ENGINES[@]}"; do
+	if [ "$COLD_PULL" = 1 ]; then
+		for img in "${IMAGES[@]}"; do eng "$e" rmi -f "$img" >/dev/null 2>&1; done
+	fi
+	before[$e]=$(images_mb "$e")
+	total[$e]=0
+done
+
+secs() { awk -v m="$1" 'BEGIN{printf "%.1f", m/1000}'; }
 
 echo "## Cold pull (network-bound; one run each)"
 echo
-echo "| image | kaiten s | docker s | kaiten disk after (MB, cumulative) |"
-echo "|---|---:|---:|---:|"
+header image "kaiten disk after (MB, cumulative)"
 kt=0
-dt=0
 for img in "${IMAGES[@]}"; do
 	a=$(ms_of "$K" pull "$img")
-	kt=$((kt + a))
-	d="n/a"
-	if have_docker; then
-		if docker image inspect "$img" >/dev/null 2>&1; then
-			d="already present"
-		else
-			d=$(ms_of docker pull -q "$img")
-			pulled+=("$img")
-			dt=$((dt + d))
-			d=$(awk -v m="$d" 'BEGIN{printf "%.1f", m/1000}')
-		fi
+	if [ "$a" = FAILED ]; then
+		out=(FAILED)
+	else
+		kt=$((kt + a))
+		out=("$(secs "$a")")
 	fi
-	echo "| $img | $(awk -v m="$a" 'BEGIN{printf "%.1f", m/1000}') | $d | $(dir_mb "$KAITEN_ROOT") |"
+	for e in "${ENGINES[@]}"; do
+		if eng "$e" image inspect "$img" >/dev/null 2>&1; then
+			if [ "$COLD_PULL" = 1 ]; then out+=("not removed"); else out+=("already present"); fi
+			continue
+		fi
+		d=$(ms_of eng "$e" pull -q "$img")
+		if [ "$d" = FAILED ]; then
+			out+=(FAILED)
+			continue
+		fi
+		pulled[$e]+="$img "
+		total[$e]=$((total[$e] + d))
+		out+=("$(secs "$d")")
+	done
+	cells "$img" "${out[@]}" "$(dir_mb "$KAITEN_ROOT")"
 done
-echo "| **total** | $(awk -v m="$kt" 'BEGIN{printf "%.1f", m/1000}') | $( [ "$dt" -gt 0 ] && awk -v m="$dt" 'BEGIN{printf "%.1f", m/1000}' || echo n/a) | |"
+out=("$(secs "$kt")")
+for e in "${ENGINES[@]}"; do out+=("$(secs "${total[$e]}")"); done
+cells "**total**" "${out[@]}" ""
 echo
 
 logical=$(python3 -c '
@@ -56,7 +75,9 @@ echo "| kaiten on disk (apparent bytes) | $(dir_mb "$KAITEN_ROOT") |"
 echo "| kaiten on disk (allocated blocks) | $(dir_alloc_mb "$KAITEN_ROOT") |"
 echo "| kaiten chunk objects | $(dir_mb "$KAITEN_ROOT/objects") |"
 echo "| kaiten layer + image metadata | $(awk -v a="$(dir_mb "$KAITEN_ROOT/layers")" -v b="$(dir_mb "$KAITEN_ROOT/images")" 'BEGIN{printf "%.1f", a+b}') |"
-have_docker && echo "| docker, added by these pulls (\`docker system df\`, shared layers counted once) | $(awk -v a="$(docker_images_mb)" -v b="$dbefore" 'BEGIN{printf "%.1f", a-b}') |"
+for e in "${ENGINES[@]}"; do
+	echo "| $e, added by these pulls (\`system df\`, shared layers counted once) | $(awk -v a="$(images_mb "$e")" -v b="${before[$e]}" 'BEGIN{printf "%.1f", a-b}') |"
+done
 echo
 echo "Chunk objects: $(find "$KAITEN_ROOT/objects" -type f | wc -l), layers: $(ls "$KAITEN_ROOT/layers" | wc -l)"
 echo

@@ -233,3 +233,18 @@ func TestStopWhileRestarting(t *testing.T) {
 	}
 	ok(t, "rm", "loop")
 }
+
+func TestExecKeepsContainerHome(t *testing.T) {
+	setup(t)
+	ok(t, "run", "-d", "--name", "home-set", "--network", "none", "-e", "HOME=/srv/app", image, "sleep", "600")
+	defer k(t, "", "rm", "-f", "home-set")
+	ok(t, "run", "-d", "--name", "home-unset", "--network", "none", image, "sleep", "600")
+	defer k(t, "", "rm", "-f", "home-unset")
+
+	if out := ok(t, "exec", "home-set", "sh", "-c", "echo $HOME"); out != "/srv/app\n" {
+		t.Errorf("exec replaced the container's HOME: %q", out)
+	}
+	if out := ok(t, "exec", "home-unset", "sh", "-c", "echo $HOME"); out != "/root\n" {
+		t.Errorf("exec without HOME in the container: %q", out)
+	}
+}

@@ -76,6 +76,8 @@ func GC() (GCResult, error) {
 	if err != nil {
 		return res, err
 	}
+	_, freed := st.RemoveTemp()
+	res.Freed += freed
 	err = st.Walk(func(h [32]byte, size int64) error {
 		if !used[h] {
 			res.Chunks++

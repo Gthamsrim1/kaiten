@@ -21,14 +21,17 @@ type authFile struct {
 }
 
 func Credentials(registry string) (user, pass string) {
-	dockerCfg := filepath.Join(os.Getenv("HOME"), ".docker", "config.json")
-	for _, p := range []string{authPath(), dockerCfg} {
+	dir := os.Getenv("DOCKER_CONFIG")
+	if dir == "" {
+		dir = filepath.Join(os.Getenv("HOME"), ".docker")
+	}
+	for _, p := range []string{authPath(), filepath.Join(dir, "config.json")} {
 		var f authFile
 		if home.ReadJSON(p, &f) != nil {
 			continue
 		}
 		for key, a := range f.Auths {
-			if authKey(key) != registry {
+			if !serverKey(key) || authKey(key) != registry {
 				continue
 			}
 			raw, err := base64.StdEncoding.DecodeString(a.Auth)
@@ -70,6 +73,16 @@ func RemoveCredentials(registry string) error {
 }
 
 func authPath() string { return home.Path("auth.json") }
+
+func serverKey(k string) bool {
+	k = strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://")
+	_, path, _ := strings.Cut(k, "/")
+	switch strings.Trim(path, "/") {
+	case "", "v1", "v2":
+		return true
+	}
+	return false
+}
 
 func authKey(k string) string {
 	k = strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://")

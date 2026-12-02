@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,10 +23,12 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"golang.org/x/sys/unix"
 )
 
 func Main(id string) int {
-	debug.SetMemoryLimit(48 << 20)
+	unix.Prctl(unix.PR_SET_THP_DISABLE, 1, 0, 0, 0)
+	debug.SetMemoryLimit(96 << 20)
 	debug.SetGCPercent(-1)
 	if p := os.Getenv("KAITEN_SHIM_PROFILE"); p != "" {
 		if f, err := os.Create(p); err == nil {
@@ -155,6 +158,7 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	}
 	defer streams.close()
 
+	unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC)
 	err = cmd.Start()
 	goR.Close()
 	execW.Close()

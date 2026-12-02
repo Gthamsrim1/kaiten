@@ -1,0 +1,108 @@
+version: 2
+project_name: kaiten
+
+builds:
+  - id: kaiten
+    main: ./cmd/kaiten
+    binary: kaiten
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+
+archives:
+  - id: binary
+    ids: [kaiten]
+    formats: [binary]
+    name_template: "kaiten-linux-{{ .Arch }}"
+  - id: tarball
+    ids: [kaiten]
+    formats: [tar.gz]
+    name_template: "kaiten_{{ .Version }}_linux_{{ .Arch }}"
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+signs:
+  - artifacts: checksum
+    args: ["--batch", "--yes", "-u", "{{ .Env.GPG_FINGERPRINT }}", "--armor", "--output", "${signature}", "--detach-sign", "${artifact}"]
+    signature: "${artifact}.asc"
+
+nfpms:
+  - id: packages
+    ids: [kaiten]
+    package_name: kaiten
+    file_name_template: "{{ .ConventionalFileName }}"
+    vendor: Gautham Sriram
+    homepage: https://github.com/Gthamsrim1/kaiten
+    maintainer: Gautham Sriram <Gthamsrim1@users.noreply.github.com>
+    description: Daemonless, rootless container engine that runs Docker images from a deduplicated chunk store.
+    license: BSD-3-Clause
+    formats: [deb, rpm, apk, archlinux]
+    bindir: /usr/bin
+    contents:
+      - src: packaging/apparmor/kaiten
+        dst: /etc/apparmor.d/kaiten
+        type: config|noreplace
+        packager: deb
+      - src: LICENSE
+        dst: /usr/share/licenses/kaiten/LICENSE
+    scripts:
+      postinstall: packaging/postinstall.sh
+    overrides:
+      deb:
+        dependencies: [uidmap, passt, util-linux]
+      rpm:
+        dependencies: [shadow-utils, passt, util-linux]
+      apk:
+        dependencies: [shadow-uidmap, passt, util-linux-misc]
+      archlinux:
+        dependencies: [shadow, passt, util-linux]
+    deb:
+      signature:
+        key_file: "{{ .Env.GPG_KEY_FILE }}"
+    rpm:
+      signature:
+        key_file: "{{ .Env.GPG_KEY_FILE }}"
+
+homebrew_casks:
+  - name: kaiten
+    ids: [tarball]
+    repository:
+      owner: Gthamsrim1
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/Gthamsrim1/kaiten
+    description: Daemonless, rootless container engine that runs Docker images
+    skip_upload: '{{ if .Env.HOMEBREW_TAP_TOKEN }}false{{ else }}true{{ end }}'
+    binaries: [kaiten]
+    caveats: |
+      kaiten also needs newuidmap/newgidmap (uidmap) and pasta (passt) from your
+      distribution. Run `kaiten doctor` to check and get the exact commands.
+
+aurs:
+  - name: kaiten-bin
+    ids: [tarball]
+    homepage: https://github.com/Gthamsrim1/kaiten
+    description: Daemonless, rootless container engine that runs Docker images
+    license: BSD-3-Clause
+    maintainers: ["Gautham Sriram <Gthamsrim1 at users dot noreply dot github dot com>"]
+    private_key: "{{ .Env.AUR_KEY }}"
+    git_url: ssh://aur@aur.archlinux.org/kaiten-bin.git
+    skip_upload: '{{ if .Env.AUR_KEY }}false{{ else }}true{{ end }}'
+    depends: [passt, shadow, util-linux]
+    provides: [kaiten]
+    conflicts: [kaiten]
+    package: |-
+      install -Dm755 ./kaiten "${pkgdir}/usr/bin/kaiten"
+      install -Dm644 ./LICENSE "${pkgdir}/usr/share/licenses/kaiten/LICENSE"
+
+release:
+  prerelease: auto
+  mode: keep-existing
+
+changelog:
+  use: github-native

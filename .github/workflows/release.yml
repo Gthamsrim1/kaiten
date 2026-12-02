@@ -1,0 +1,191 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: gpg
+        uses: crazy-max/ghaction-import-gpg@v6
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+      - name: Export signing key for package signatures
+        run: gpg --batch --armor --export-secret-keys "${{ steps.gpg.outputs.fingerprint }}" > "$RUNNER_TEMP/signing.asc"
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+          GPG_KEY_FILE: ${{ runner.temp }}/signing.asc
+          NFPM_DEFAULT_PASSPHRASE: ""
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          AUR_KEY: ${{ secrets.AUR_KEY }}
+
+  repos:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - id: gpg
+        uses: crazy-max/ghaction-import-gpg@v6
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y createrepo-c apt-utils
+      - run: gh release download "$TAG" --pattern '*.deb' --pattern '*.rpm' --dir pkgs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: bash packaging/build-repos.sh pkgs site
+        env:
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+
+  image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release download "$TAG" --pattern 'kaiten-linux-*' --dir packaging/docker
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: packaging/docker
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/gthamsrim1/kaiten:${{ github.ref_name }}
+            ghcr.io/gthamsrim1/kaiten:latest
+
+  nix:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - run: |
+          gh release download "$TAG" --pattern SHA256SUMS
+          sum() { awk -v f="kaiten-linux-$1" '$2 == f {print $1}' SHA256SUMS; }
+          printf '{\n  "version": "%s",\n  "sha256": {\n    "amd64": "%s",\n    "arm64": "%s"\n  }\n}\n' \
+            "${TAG#v}" "$(sum amd64)" "$(sum arm64)" > nix/release.json
+          rm SHA256SUMS
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "nix: kaiten ${TAG#v}" && git push origin HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  copr:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.COPR_CONFIG != ''
+      - uses: actions/setup-go@v5
+        if: env.COPR_CONFIG != ''
+        with:
+          go-version-file: go.mod
+      - if: env.COPR_CONFIG != ''
+        run: |
+          VERSION=${TAG#v}
+          RPMVER=${VERSION//-/\~}
+          sudo apt-get update -qq && sudo apt-get install -y rpm
+          pipx install copr-cli
+          mkdir -p ~/.config ~/rpmbuild/SOURCES
+          printf '%s\n' "$COPR_CONFIG" > ~/.config/copr
+          bash packaging/source-tarball.sh "$VERSION" dist
+          mv "dist/kaiten-$VERSION.tar.gz" ~/rpmbuild/SOURCES/
+          sed -e "s/^Version:.*/Version:        $RPMVER/" \
+            -e "s|^Source0:.*|Source0:        kaiten-$VERSION.tar.gz|" \
+            -e "s/^%autosetup.*/%autosetup -n kaiten-$VERSION/" packaging/rpm/kaiten.spec > kaiten.spec
+          rpmbuild -bs kaiten.spec
+          copr-cli build kaiten ~/rpmbuild/SRPMS/kaiten-*.src.rpm
+
+  ppa:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      PPA: ${{ vars.LAUNCHPAD_PPA }}
+      SERIES: ${{ vars.UBUNTU_SERIES || 'noble resolute' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.PPA != ''
+      - uses: actions/setup-go@v5
+        if: env.PPA != ''
+        with:
+          go-version-file: go.mod
+      - id: gpg
+        if: env.PPA != ''
+        uses: crazy-max/ghaction-import-gpg@v6
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+      - if: env.PPA != ''
+        run: |
+          VERSION=${TAG#v}
+          DEBVER=${VERSION//-/\~}
+          sudo apt-get update -qq && sudo apt-get install -y devscripts debhelper dput
+          bash packaging/source-tarball.sh "$VERSION" dist
+          cd dist
+          mv "kaiten-$VERSION.tar.gz" "kaiten_$DEBVER.orig.tar.gz"
+          tar xzf "kaiten_$DEBVER.orig.tar.gz"
+          for series in $SERIES; do
+            rm -rf "kaiten-$VERSION/debian"
+            cp -r "../packaging/debian" "kaiten-$VERSION/debian"
+            printf 'kaiten (%s-1~%s1) %s; urgency=medium\n\n  * Release %s.\n\n -- %s  %s\n' \
+              "$DEBVER" "$series" "$series" "$VERSION" "${{ steps.gpg.outputs.name }} <${{ steps.gpg.outputs.email }}>" "$(date -R)" \
+              > "kaiten-$VERSION/debian/changelog"
+            (cd "kaiten-$VERSION" && debuild -S -sa -d -k"${{ steps.gpg.outputs.fingerprint }}")
+            dput "ppa:$PPA" "kaiten_$DEBVER-1~${series}1_source.changes"
+          done
+
+  devcontainer-feature:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: devcontainers/action@v1
+        with:
+          publish-features: "true"
+          base-path-to-features: ./devcontainer-features/src
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

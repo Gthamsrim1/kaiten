@@ -1,0 +1,14 @@
+{
+  "id": "kaiten",
+  "version": "1.0.0",
+  "name": "kaiten",
+  "description": "Daemonless, rootless container engine that runs Docker images",
+  "documentationURL": "https://github.com/Gthamsrim1/kaiten",
+  "options": {
+    "version": {
+      "type": "string",
+      "default": "latest",
+      "description": "Release tag to install, or latest"
+    }
+  }
+}

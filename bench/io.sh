@@ -3,44 +3,38 @@ source "$(dirname "$0")/lib.sh"
 report io
 RUNS=${IO_RUNS:-5}
 cleanup_kaiten
-k pull node:22-alpine >/dev/null
-k pull python:3-alpine >/dev/null
-have_docker && docker pull -q node:22-alpine >/dev/null && docker pull -q python:3-alpine >/dev/null
+for img in node:22-alpine python:3-alpine; do
+	k pull "$img" >/dev/null
+	for e in "${ENGINES[@]}"; do eng "$e" pull -q "$img" >/dev/null; done
+done
 
 fresh() {
-	echo "$1 rm -f io; $1 run -d --name io --network none $2 sleep 600"
+	local now=""
+	[ "$1" = podman ] && now="-t 0"
+	echo "$1 rm -f $now io; $1 run -d --name io --network none $2 sleep 600"
 }
 
 measure() {
-	local label=$1 img=$2 mode=$3 cmd=$4 a b
-	local kp dp id
+	local label=$1 img=$2 mode=$3 cmd=$4 id out=() rt bin p
 	id=$(echo "$label" | tr -c 'a-zA-Z0-9' _)
-	kp=$(fresh "$K" "$img")
-	dp=$(fresh docker "$img")
-	if [ "$mode" = warm ]; then
-		bash -c "$kp" >/dev/null 2>&1
-		"$K" exec io sh -c "$cmd" >/dev/null 2>&1
-		a=$(hf "io_k_$id" --warmup 1 "$K exec io sh -c '$cmd'")
-	else
-		a=$(hf "io_k_$id" --prepare "bash -c '$kp' " "$K exec io sh -c '$cmd'")
-	fi
-	b=n/a
-	if have_docker; then
+	for rt in kaiten "${ENGINES[@]}"; do
+		bin=$K
+		[ "$rt" = kaiten ] || bin=$(ecmd "$rt")
+		p=$(fresh "$bin" "$img")
 		if [ "$mode" = warm ]; then
-			bash -c "$dp" >/dev/null 2>&1
-			docker exec io sh -c "$cmd" >/dev/null 2>&1
-			b=$(hf "io_d_$id" --warmup 1 "docker exec io sh -c '$cmd'")
+			bash -c "$p" >/dev/null 2>&1
+			$bin exec io sh -c "$cmd" >/dev/null 2>&1
+			out+=("$(hf "io_${rt}_$id" --warmup 1 "$bin exec io sh -c '$cmd'")")
 		else
-			b=$(hf "io_d_$id" --prepare "bash -c '$dp' " "docker exec io sh -c '$cmd'")
+			out+=("$(hf "io_${rt}_$id" --prepare "bash -c '$p' " "$bin exec io sh -c '$cmd'")")
 		fi
-	fi
-	echo "| $label | $a | $b |"
+	done
+	cells "$label" "${out[@]}"
 }
 
 echo "## Inside a container (ms, mean ± stddev of $RUNS)"
 echo
-echo "| operation | kaiten | docker |"
-echo "|---|---:|---:|"
+header operation
 measure "exec baseline (true)" alpine warm "true"
 measure "read 124 MB binary, first time" node:22-alpine cold "cat /usr/local/bin/node >/dev/null"
 measure "read 124 MB binary, again" node:22-alpine warm "cat /usr/local/bin/node >/dev/null"
@@ -55,5 +49,5 @@ measure "create + delete 2000 small files" alpine warm "mkdir -p /root/s && cd /
 measure "copy-up: append 1 byte to 124 MB file" node:22-alpine cold "echo >> /usr/local/bin/node"
 
 "$K" rm -f io >/dev/null 2>&1 || true
-have_docker && docker rm -f io >/dev/null 2>&1
+for e in "${ENGINES[@]}"; do eng "$e" rm -f io >/dev/null 2>&1; done
 true

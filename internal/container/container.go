@@ -23,34 +23,36 @@ type Port struct {
 }
 
 type Config struct {
-	Image       string
-	ImageID     string
-	Cmd         []string
-	Env         []string
-	WorkDir     string
-	User        string
-	Hostname    string
-	Tty         bool
-	Interactive bool
-	Mounts      []Mount `json:",omitempty"`
-	Ports       []Port  `json:",omitempty"`
-	Network     string
-	Pod         string            `json:",omitempty"`
-	DNS         []string          `json:",omitempty"`
-	ExtraHosts  []string          `json:",omitempty"`
-	ReadOnly    bool              `json:",omitempty"`
-	AutoRemove  bool              `json:",omitempty"`
-	StopSignal  string            `json:",omitempty"`
-	StopTimeout int               `json:",omitempty"`
-	Restart     string            `json:",omitempty"`
-	Memory      int64             `json:",omitempty"`
-	CPUs        float64           `json:",omitempty"`
-	PidsLimit   int64             `json:",omitempty"`
-	Init        bool              `json:",omitempty"`
-	Privileged  bool              `json:",omitempty"`
-	CapAdd      []string          `json:",omitempty"`
-	CapDrop     []string          `json:",omitempty"`
-	Labels      map[string]string `json:",omitempty"`
+	Image           string
+	ImageID         string
+	Cmd             []string
+	Env             []string
+	WorkDir         string
+	User            string
+	Hostname        string
+	Tty             bool
+	Interactive     bool
+	Mounts          []Mount `json:",omitempty"`
+	Ports           []Port  `json:",omitempty"`
+	Network         string
+	Pod             string            `json:",omitempty"`
+	DNS             []string          `json:",omitempty"`
+	ExtraHosts      []string          `json:",omitempty"`
+	ReadOnly        bool              `json:",omitempty"`
+	AutoRemove      bool              `json:",omitempty"`
+	StopSignal      string            `json:",omitempty"`
+	StopTimeout     int               `json:",omitempty"`
+	Restart         string            `json:",omitempty"`
+	Memory          int64             `json:",omitempty"`
+	CPUs            float64           `json:",omitempty"`
+	PidsLimit       int64             `json:",omitempty"`
+	Init            bool              `json:",omitempty"`
+	Privileged      bool              `json:",omitempty"`
+	CapAdd          []string          `json:",omitempty"`
+	CapDrop         []string          `json:",omitempty"`
+	Labels          map[string]string `json:",omitempty"`
+	Seccomp         string            `json:",omitempty"`
+	NoNewPrivileges bool              `json:",omitempty"`
 }
 
 type Status string

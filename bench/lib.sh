@@ -15,7 +15,68 @@ mkdir -p "$OUT"
 
 k() { "$K" "$@" 2> >(grep -v 'newuidmap not found' >&2); }
 
-have_docker() { command -v docker >/dev/null && docker info >/dev/null 2>&1; }
+export CONTAINERS_REGISTRIES_CONF=$BENCH_DIR/registries.conf
+ecmd() { case $1 in docker-rootless) echo "docker --context rootless" ;; *) echo "$1" ;; esac; }
+eng() {
+	local e=$1
+	shift
+	$(ecmd "$e") "$@"
+}
+if [ -z "${BENCH_ENGINES+x}" ]; then
+	BENCH_ENGINES="" BENCH_MISSING=""
+	for e in ${ENGINES:-docker docker-rootless podman}; do
+		if command -v "${e%%-*}" >/dev/null && eng "$e" info >/dev/null 2>&1; then
+			BENCH_ENGINES+="$e "
+		else
+			BENCH_MISSING+="$e "
+			echo "warning: $e is not reachable and is left out of the comparison" >&2
+		fi
+	done
+	export BENCH_ENGINES BENCH_MISSING
+fi
+read -ra ENGINES <<<"$BENCH_ENGINES"
+rootless() { [ "$1" != docker ]; }
+
+compose_cmd() { case $1 in podman) echo podman-compose ;; *) echo "$(ecmd "$1") compose" ;; esac; }
+
+daemon_pids() {
+	case $1 in
+	docker) pgrep -u 0 -x 'dockerd|containerd' ;;
+	docker-rootless) tree_pids $(pgrep -u "$(id -u)" -x 'rootlesskit|docker-rootlesskit' | head -1) ;;
+	podman) pgrep -u "$(id -u)" -f '^catatonit -P' ;;
+	esac | tr '\n' ' '
+}
+
+runtime_pid() { ps -o ppid= -p "$(eng "$1" inspect -f '{{.State.Pid}}' "$2")" | tr -d ' '; }
+
+mem_mb() {
+	local e=$1
+	shift
+	if rootless "$e"; then pss_mb "$@"; else rss_mb "$@"; fi
+}
+
+header() {
+	local h="| $1 | kaiten" s="|---|---:"
+	shift
+	for e in "${ENGINES[@]}" "$@"; do
+		h+=" | $e"
+		s+="|---:"
+	done
+	echo "$h |"
+	echo "$s|"
+}
+cells() {
+	local out="|" c
+	for c in "$@"; do out+=" $c |"; done
+	echo "$out"
+}
+
+hf_all() {
+	local name=$1 args=$2 cmds=("$K $2") e
+	shift 2
+	for e in "${ENGINES[@]}"; do cmds+=("$(ecmd "$e") $args"); done
+	hf "$name" "$@" "${cmds[@]}" | paste -sd'|' | sed 's/|/ | /g'
+}
 
 report() {
 	exec > >(tee "$OUT/$1.md") 2>&1
@@ -23,6 +84,10 @@ report() {
 	echo
 	echo "_$(date -u +%Y-%m-%dT%H:%MZ), $(uname -r), $(nproc) CPUs, kaiten $("$K" version | cut -d' ' -f2)_"
 	echo
+	if [ -n "${BENCH_MISSING:-}" ]; then
+		echo "_Not reachable, left out: ${BENCH_MISSING% }_"
+		echo
+	fi
 }
 
 now_ms() { date +%s%3N; }
@@ -49,7 +114,7 @@ hf() {
 	python3 -c '
 import json, sys
 for r in json.load(open(sys.argv[1]))["results"]:
-    print("%.1f ± %.1f" % (r["mean"] * 1000, r["stddev"] * 1000))
+    print("%.1f ± %.1f" % (r["mean"] * 1000, (r["stddev"] or 0) * 1000))
 ' "$OUT/$name.json"
 }
 
@@ -69,8 +134,8 @@ mb() { awk -v b="$1" 'BEGIN {printf "%.1f", b/1048576}'; }
 dir_mb() { du -sb "$1" 2>/dev/null | awk '{printf "%.1f", $1/1048576}'; }
 dir_alloc_mb() { du -s -B1 "$1" 2>/dev/null | awk '{printf "%.1f", $1/1048576}'; }
 
-docker_images_mb() {
-	docker system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images" {print $2}' | python3 -c '
+images_mb() {
+	eng "$1" system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images" {print $2}' | python3 -c '
 import re, sys
 s = sys.stdin.read().strip()
 m = re.match(r"([\d.]+)\s*([kMGT]?B)", s)
@@ -94,6 +159,12 @@ kaiten_shims() {
 	pgrep -a -u "$(id -u)" -f -- "__shim " | while read -r pid _ _ id _; do
 		[ -d "$KAITEN_ROOT/containers/$id" ] && echo "$pid"
 	done
+	true
+}
+
+cleanup_engines() {
+	local e
+	for e in "${ENGINES[@]}"; do eng "$e" rm -f "$@" >/dev/null 2>&1; done
 	true
 }
 

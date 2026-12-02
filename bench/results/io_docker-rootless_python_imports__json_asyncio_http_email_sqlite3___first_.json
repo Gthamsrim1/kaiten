@@ -1,0 +1,35 @@
+{
+  "results": [
+    {
+      "command": "docker --context rootless exec io sh -c 'python -c \"import json, asyncio, http.server, email.mime.text, sqlite3\"'",
+      "mean": 1.389602579,
+      "stddev": 0.07095727543428852,
+      "median": 1.381422117,
+      "user": 0.063954,
+      "system": 0.009406600000000001,
+      "min": 1.318933323,
+      "max": 1.462621371,
+      "times": [
+        1.462621371,
+        1.318933323,
+        1.322768733,
+        1.381422117,
+        1.462267351
+      ],
+      "memory_usage_byte": [
+        39084032,
+        39084032,
+        39084032,
+        40112128,
+        40112128
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

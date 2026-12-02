@@ -21,7 +21,7 @@ import (
 type runFlags struct {
 	*command
 	name, user, workdir, hostname, network, entrypoint, restart, memory, pull, stopSignal *string
-	env, envFile, volumes, tmpfs, ports, dns, hosts, labels, capAdd, capDrop              *list
+	env, envFile, volumes, tmpfs, ports, dns, hosts, labels, capAdd, capDrop, securityOpt *list
 	detach, interactive, tty, rm, readOnly, init, privileged, publishAll                  *bool
 	cpus                                                                                  *string
 	pids, stopTimeout                                                                     *int
@@ -54,6 +54,7 @@ func newRunFlags(name string) *runFlags {
 		labels:      c.list("l,label", "set metadata (key=value)"),
 		capAdd:      c.list("cap-add", "add a Linux capability"),
 		capDrop:     c.list("cap-drop", "drop a Linux capability"),
+		securityOpt: c.list("security-opt", "seccomp=unconfined|PROFILE.json, no-new-privileges"),
 		detach:      c.bool("d,detach", "run in the background and print the container ID"),
 		interactive: c.bool("i,interactive", "keep STDIN open"),
 		tty:         c.bool("t,tty", "allocate a pseudo-TTY"),
@@ -167,6 +168,9 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 		return cfg, errors.New("--restart and --rm cannot be combined")
 	}
 
+	if err := cfg.ApplySecurityOpt(*f.securityOpt); err != nil {
+		return cfg, err
+	}
 	var err error
 	if cfg.Env, err = container.MergeEnv(cfg.Env, *f.envFile, *f.env); err != nil {
 		return cfg, err
