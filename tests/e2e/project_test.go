@@ -372,3 +372,46 @@ func TestTTY(t *testing.T) {
 		t.Errorf("tty output %q", s)
 	}
 }
+
+func TestComposeHealthcheckTimings(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	write := func(test, timings string) {
+		os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(`name: e2ehealth
+services:
+  db:
+    image: `+image+`
+    command: sh -c "sleep 1.5; touch /tmp/ok; sleep 600"
+    init: true
+    healthcheck:
+      test: `+test+`
+`+timings+`
+  app:
+    image: `+image+`
+    command: sleep 600
+    init: true
+    depends_on:
+      db: {condition: service_healthy}
+`), 0o644)
+	}
+	defer inDir(t, dir, "down")
+
+	write(`["CMD-SHELL", "test -f /tmp/ok"]`, "      interval: 200ms\n      retries: 1\n      start_period: 5s")
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 || !strings.Contains(r.err, "● db  ready") || !strings.Contains(r.err, "● app  started") {
+		t.Fatalf("failures during start_period counted against retries: %s", r.err)
+	}
+	inDir(t, dir, "down")
+
+	write(`["CMD", "sleep", "30"]`, "      interval: 100ms\n      timeout: 300ms\n      retries: 2")
+	start := time.Now()
+	r := inDir(t, dir, "up", "-d")
+	if r.code == 0 || !strings.Contains(r.err, "service db is unhealthy") || !strings.Contains(r.err, "failed 2 times in a row") {
+		t.Fatalf("hanging healthcheck: %s", r.err)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("the healthcheck timeout was not enforced: up took %s", took)
+	}
+	if strings.Contains(ok(t, "ps"), "e2ehealth-app") {
+		t.Error("app started although db was unhealthy")
+	}
+}

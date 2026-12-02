@@ -41,7 +41,8 @@ func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 		return false, fmt.Errorf("copy needs a source and a destination: %q", spec)
 	}
 	srcs, dst := args[:len(args)-1], args[len(args)-1]
-	toDir := strings.HasSuffix(dst, "/") || len(srcs) > 1
+	last := dst[strings.LastIndex(dst, "/")+1:]
+	toDir := strings.HasSuffix(dst, "/") || last == "." || last == ".." || len(srcs) > 1
 	if !path.IsAbs(dst) {
 		dst = path.Join("/", st.cfg.WorkingDir, dst)
 	}

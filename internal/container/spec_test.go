@@ -12,7 +12,7 @@ import (
 )
 
 func TestParsePortsSpecs(t *testing.T) {
-	got, err := ParsePorts([]string{"8080:80", "127.0.0.1:53:53/udp", "9000"}, false, nil)
+	got, err := ParsePorts([]string{"8080:80", "127.0.0.1:53:53/udp", "9000", "[::]:8080:80", "[::1]:53:53/udp"}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,6 +20,8 @@ func TestParsePortsSpecs(t *testing.T) {
 		{HostPort: 8080, ContainerPort: 80, Proto: "tcp"},
 		{HostIP: "127.0.0.1", HostPort: 53, ContainerPort: 53, Proto: "udp"},
 		{HostPort: 9000, ContainerPort: 9000, Proto: "tcp"},
+		{HostIP: "::", HostPort: 8080, ContainerPort: 80, Proto: "tcp"},
+		{HostIP: "::1", HostPort: 53, ContainerPort: 53, Proto: "udp"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
@@ -28,7 +30,7 @@ func TestParsePortsSpecs(t *testing.T) {
 	if len(all) != 1 || all[0].HostPort != 5432 || all[0].ContainerPort != 5432 {
 		t.Errorf("-P: %+v", all)
 	}
-	for _, bad := range []string{"a:b", "1:2:3:4", "80:x"} {
+	for _, bad := range []string{"a:b", "1:2:3:4", "80:x", "[::]:80", "[::1:80:80"} {
 		if _, err := ParsePorts([]string{bad}, false, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}

@@ -37,10 +37,11 @@ func StartPasta(pid int, ports []container.Port, fromHost bool, pidFile string) 
 func portArgs(ports []container.Port) []string {
 	var tcp, udp []string
 	for _, p := range ports {
-		spec := strconv.Itoa(p.HostPort) + ":" + strconv.Itoa(p.ContainerPort)
-		if p.HostIP != "" {
-			spec = p.HostIP + "/" + spec
+		ip := p.HostIP
+		if ip == "" {
+			ip = "0.0.0.0"
 		}
+		spec := ip + "/" + strconv.Itoa(p.HostPort) + ":" + strconv.Itoa(p.ContainerPort)
 		if p.Proto == "udp" {
 			udp = append(udp, "-u", spec)
 		} else {

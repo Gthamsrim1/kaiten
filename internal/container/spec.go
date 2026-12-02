@@ -97,6 +97,13 @@ func ParsePorts(specs []string, all bool, exposed map[string]struct{}) ([]Port, 
 		if spec, proto, ok := strings.Cut(s, "/"); ok {
 			s, p.Proto = spec, proto
 		}
+		if strings.HasPrefix(s, "[") {
+			ip, rest, ok := strings.Cut(s[1:], "]:")
+			if !ok || strings.Count(rest, ":") != 1 {
+				return nil, fmt.Errorf("invalid port %q", s)
+			}
+			p.HostIP, s = ip, rest
+		}
 		parts := strings.Split(s, ":")
 		var host, ctr string
 		switch len(parts) {

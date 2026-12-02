@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,6 +22,7 @@ type File struct {
 	Images   map[string]*Recipe  `yaml:"images"`
 	Services map[string]*Service `yaml:"services"`
 	Dir      string              `yaml:"-"`
+	Warnings []string            `yaml:"-"`
 }
 
 type Recipe struct {
@@ -59,7 +61,7 @@ type Service struct {
 	Volumes    []string          `yaml:"volumes"`
 	Tmpfs      []string          `yaml:"tmpfs"`
 	After      []string          `yaml:"after"`
-	Ready      string            `yaml:"ready"`
+	Ready      Check             `yaml:"ready"`
 	Restart    string            `yaml:"restart"`
 	User       string            `yaml:"user"`
 	Workdir    string            `yaml:"workdir"`
@@ -67,6 +69,31 @@ type Service struct {
 	CPUs       float64           `yaml:"cpus"`
 	ReadOnly   bool              `yaml:"read_only"`
 	Init       bool              `yaml:"init"`
+}
+
+type Check struct {
+	Cmd           string        `yaml:"cmd"`
+	Interval      time.Duration `yaml:"interval"`
+	Timeout       time.Duration `yaml:"timeout"`
+	Retries       int           `yaml:"retries"`
+	StartPeriod   time.Duration `yaml:"start_period"`
+	StartInterval time.Duration `yaml:"start_interval"`
+}
+
+func (c *Check) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		c.Cmd = n.Value
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		switch k := n.Content[i].Value; k {
+		case "cmd", "interval", "timeout", "retries", "start_period", "start_interval":
+		default:
+			return fmt.Errorf("line %d: ready: unknown field %q", n.Content[i].Line, k)
+		}
+	}
+	type plain Check
+	return n.Decode((*plain)(c))
 }
 
 type Strings []string
@@ -83,6 +110,9 @@ func (s *Strings) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func Load(path string) (*File, error) {
+	if IsCompose(path) {
+		return LoadCompose(path)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -94,7 +124,7 @@ func Load(path string) (*File, error) {
 	dec := yaml.NewDecoder(strings.NewReader(interpolate(string(raw), vars)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w (a Compose file needs \"compose\" in its name)", path, err)
 	}
 	f.Dir = dir
 	if f.Name == "" {
@@ -107,6 +137,12 @@ func (f *File) validate() error {
 	for name, s := range f.Services {
 		if s.Image == "" {
 			return fmt.Errorf("service %s: image is required", name)
+		}
+		if s.Ready.Cmd == "" && s.Ready != (Check{}) {
+			return fmt.Errorf("service %s: ready: cmd is required", name)
+		}
+		if s.Ready.Interval < 0 || s.Ready.Timeout < 0 || s.Ready.Retries < 0 || s.Ready.StartPeriod < 0 || s.Ready.StartInterval < 0 {
+			return fmt.Errorf("service %s: ready: timings and retries cannot be negative", name)
 		}
 		for _, dep := range s.After {
 			if f.Services[dep] == nil {

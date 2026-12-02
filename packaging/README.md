@@ -16,7 +16,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`, which publishes every c
 | Nix flake | `nix run github:Gthamsrim1/kaiten` | none; the release job commits `nix/release.json` |
 | Installer image | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` | after the first push, make the package public |
 | Dev container feature | `"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}` | after the first push, make the package public |
-| GitHub Action | `uses: Gthamsrim1/kaiten@v0.4.0` | none; optionally list it on the Marketplace from a release |
+| GitHub Action | `uses: Gthamsrim1/kaiten@v0.5.0` | none; optionally list it on the Marketplace from a release |
 | mise, eget, ubi, aqua | `mise use -g ubi:Gthamsrim1/kaiten` | none; they read the GitHub release assets |
 
 ### Signing key

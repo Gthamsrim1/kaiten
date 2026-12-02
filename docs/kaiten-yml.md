@@ -58,20 +58,68 @@ steps:
 | `command`, `entrypoint` | Override the image's. A list, or a string split like a shell would split it. |
 | `env` | Map of variables. |
 | `env_file` | One file or a list. |
-| `ports` | `HOST:CONTAINER`, `IP:HOST:CONTAINER`, with `/udp` if needed. Ports are published on the project's pod. |
+| `ports` | `HOST:CONTAINER`, `IP:HOST:CONTAINER`, `[IPV6]:HOST:CONTAINER`, with `/udp` if needed. Ports are published on the project's pod, on the host's IPv4 addresses unless an IP is given; see [Ports and IPv6](#ports-and-ipv6). |
 | `volumes` | `name:/path` for a project volume, `./dir:/path[:ro]` for a bind mount (relative to the file). |
 | `tmpfs` | Paths to mount as tmpfs. |
 | `after` | Services that must start (and be ready) first. |
-| `ready` | Command run inside the service with `/bin/sh -c` until it exits 0, for up to 2 minutes. |
+| `ready` | Command run inside the service with `/bin/sh -c` until it exits 0, or a mapping with `cmd` and the timings below. |
 | `restart` | `no`, `always`, `unless-stopped`, `on-failure[:N]`. |
 | `user`, `workdir`, `read_only`, `init` | As for `kaiten run`. |
 | `memory`, `cpus` | Limits, e.g. `512m` and `1.5`. |
+
+### Readiness timings
+
+```yaml
+services:
+  db:
+    image: postgres:16-alpine
+    ready:
+      cmd: pg_isready -U postgres
+      interval: 1s        # time between checks (default 250ms)
+      timeout: 5s         # a check running longer is killed and counts as failed (default 30s)
+      retries: 5          # give up after this many failures in a row (default: no limit)
+      start_period: 30s   # failures in this time do not count toward retries
+      start_interval: 1s  # time between checks during start_period (default: interval)
+```
+
+Durations are written like `500ms`, `10s` or `1m30s`. `kaiten up` keeps checking for at least 2 minutes after `start_period`, or longer when `retries` times `interval` is longer, and stops at the first success. When `retries` failures happen in a row, `up` stops with "service db is unhealthy". The first check runs as soon as the service starts, not after one `interval` as in Docker.
 
 ## Networking
 
 All services of a project run in one pod: a shared network namespace connected to the host by pasta. Services reach each other on `localhost`, and each service name resolves to `127.0.0.1`. Each service therefore needs its own port, as in a Kubernetes pod. Published ports from every service are forwarded into the pod.
 
 Without pasta, services use the host network directly and still reach each other via `localhost`.
+
+## Compose files
+
+`kaiten up`, `down` and `build` read a Compose file when the project has no `kaiten.yml`: `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`, in that order. `-f FILE` reads FILE as a Compose file when its name contains `compose`, and as a `kaiten.yml` otherwise.
+
+| Compose | kaiten |
+|---|---|
+| `name`, `COMPOSE_PROJECT_NAME` | Project name; the directory name by default. |
+| `image` | The image to pull, or the tag of the image built by `build`. |
+| `build` (a path, or `context`, `dockerfile`, `args`) | Built with kaiten's Dockerfile builder. `target` is not supported: the last stage is built. |
+| `command`, `entrypoint` | A string (split like a shell) or a list. |
+| `environment`, `env_file` | A mapping or a list of `KEY=VALUE`; a key without a value takes it from the shell. |
+| `ports` | Short syntax, or `target`, `published`, `host_ip`, `protocol`. |
+| `volumes` | Short syntax, or `type` (`volume`, `bind`, `tmpfs`), `source`, `target`, `read_only`. A volume with only a container path gets a named volume of its own. |
+| `depends_on` | A list or a mapping. `condition: service_healthy` waits for the dependency's `healthcheck` test, like `ready`. `service_completed_successfully` is treated as `service_started`. |
+| `healthcheck` | Used only when another service waits for it with `service_healthy`. `test`, `interval`, `timeout`, `retries`, `start_period` and `start_interval` become the service's `ready` check. |
+| `restart`, `user`, `working_dir`, `read_only`, `init` | As for `kaiten.yml`. |
+| `mem_limit`, `cpus`, `deploy.resources.limits` | `memory` and `cpus`. |
+| `profiles` | A service with profiles starts only when one of them is in `COMPOSE_PROFILES`. |
+
+Variables use Compose syntax: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR:?error}`, and `$$` for a literal `$`. They come from the shell and from a `.env` file next to the Compose file.
+
+`networks`, `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `secrets` and `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
+
+Services run in one pod as described under [Networking](#networking): they reach each other by service name, but two services cannot listen on the same port.
+
+## Ports and IPv6
+
+A port published without an IP, such as `8080:80`, listens on the host's IPv4 addresses. Most applications in containers listen on IPv4 only, or on both IPv4 and IPv6, so this reaches them all. A client that tries `localhost` as `::1` first, as curl and browsers do, is refused there and retries on `127.0.0.1`.
+
+pasta cannot forward IPv6 connections to an IPv4 listener. If the port also listened on the host's IPv6 addresses, an IPv6 connection to an application that listens on IPv4 only would be reset instead of refused, and `localhost` would fail. For an application that listens on IPv6, publish the port on IPv6 as well: `-p 8080:80 -p [::]:8080:80`, or `[::]:8080:80` in `ports`.
 
 ## Lifecycle
 
