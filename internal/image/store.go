@@ -40,7 +40,7 @@ func List() ([]*Image, error) {
 	for _, p := range paths {
 		var img Image
 		if err := home.ReadJSON(p, &img); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w (run `kaiten system check --repair`)", p, err)
 		}
 		out = append(out, &img)
 	}

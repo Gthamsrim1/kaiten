@@ -24,6 +24,7 @@ type node struct {
 	squash bool
 	offs   []int64
 	next   atomic.Int64
+	fill   atomic.Pointer[filler]
 }
 
 var (
@@ -56,12 +57,16 @@ func (n *node) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32, sys
 	if flags&(syscall.O_WRONLY|syscall.O_RDWR) != 0 {
 		return nil, 0, syscall.EROFS
 	}
+	n.startFill()
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
 func (n *node) Read(_ context.Context, _ fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	if off >= n.e.Size {
 		return fuse.ReadResultData(nil), 0
+	}
+	if f := n.fill.Load(); f != nil {
+		f.readerAt(off + int64(len(dest)))
 	}
 
 	i := sort.Search(len(n.offs), func(i int) bool { return n.offs[i] > off }) - 1

@@ -5,18 +5,21 @@
 package runtime
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/passwd"
+	"github.com/Gthamsrim1/kaiten/internal/pid1"
 	"github.com/Gthamsrim1/kaiten/internal/pty"
 )
 
@@ -52,27 +55,34 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		wd = "/"
 	}
 
-	args := []string{"--target", strconv.Itoa(c.State.Pid), "--user", "--mount", "--pid", "--uts",
-		"--ipc", "--cgroup", "--root", "--wdns=" + wd}
+	args := []string{"--target", strconv.Itoa(c.State.Pid), "--user", "--pid"}
 	if sg, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", c.State.Pid)); strings.TrimSpace(string(sg)) == "deny" {
 		if u.UID != 0 {
 			return 126, fmt.Errorf("user %s needs multiple uids mapped: install uidmap", spec)
 		}
 		args = append(args, "--preserve-credentials")
-	} else {
-		args = append(args, "--setuid", strconv.Itoa(int(u.UID)), "--setgid", strconv.Itoa(int(u.GID)))
 	}
-	if c.Config.Network != "host" {
-		args = append(args, "--net")
+	self, err := os.Executable()
+	if err != nil {
+		return 126, err
 	}
-	cmd := exec.Command("nsenter", append(append(args, "--"), o.Cmd...)...)
+	cmd := exec.Command("nsenter", append(args, "--", self, pid1.ExecCommand)...)
 
 	env := append(append([]string(nil), c.Config.Env...), o.Env...)
-	env = append(env, "HOME="+u.Home, "HOSTNAME="+c.Config.Hostname)
+	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") }) {
+		env = append(env, "HOME="+u.Home)
+	}
+	env = append(env, "HOSTNAME="+c.Config.Hostname)
 	if o.Tty {
 		env = append(env, "TERM=xterm")
 	}
-	cmd.Env = env
+	specR, specW, err := os.Pipe()
+	if err != nil {
+		return 126, err
+	}
+	defer specR.Close()
+	defer specW.Close()
+	cmd.ExtraFiles = []*os.File{specR}
 
 	var master *os.File
 	switch {
@@ -95,18 +105,21 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	}
 
-	if dir, err := CgroupDir(c); err == nil {
-		if f, err := os.Open(dir); err == nil {
-			defer f.Close()
-			if cmd.SysProcAttr == nil {
-				cmd.SysProcAttr = &syscall.SysProcAttr{}
-			}
-			cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, int(f.Fd())
-		}
-	}
 	if err := cmd.Start(); err != nil {
 		return 126, err
 	}
+	specR.Close()
+	es := pid1.ExecSpec{Pid: c.State.Pid, JoinNet: c.Config.Network != "host", Config: c.Config,
+		User: u, WorkDir: wd, Cmd: o.Cmd, Env: env}
+	if dir, err := CgroupDir(c); err == nil {
+		es.Cgroup = dir
+	}
+	if err := json.NewEncoder(specW).Encode(es); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return 126, fmt.Errorf("exec: send spec: %w", err)
+	}
+	specW.Close()
 	if o.Detach {
 		return 0, cmd.Process.Release()
 	}

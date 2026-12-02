@@ -27,7 +27,7 @@ var defaultCaps = []string{
 	"SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE",
 }
 
-func dropCaps(add, drop []string) error {
+func dropCaps(add, drop []string) (map[string]bool, error) {
 	keep := map[int]bool{}
 	for _, n := range defaultCaps {
 		keep[capNames[n]] = true
@@ -48,7 +48,7 @@ func dropCaps(add, drop []string) error {
 			}
 			c, ok := capNames[n]
 			if !ok {
-				return fmt.Errorf("unknown capability %q", n)
+				return nil, fmt.Errorf("unknown capability %q", n)
 			}
 			keep[c] = value
 		}
@@ -61,8 +61,12 @@ func dropCaps(add, drop []string) error {
 		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err == unix.EINVAL {
 			break
 		} else if err != nil {
-			return fmt.Errorf("drop capability %d: %w", c, err)
+			return nil, fmt.Errorf("drop capability %d: %w", c, err)
 		}
 	}
-	return nil
+	kept := map[string]bool{}
+	for name, c := range capNames {
+		kept[name] = keep[c]
+	}
+	return kept, nil
 }

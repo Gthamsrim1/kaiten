@@ -10,9 +10,11 @@
 [license-url]: https://github.com/Gthamsrim1/kaiten/blob/main/LICENSE
 [made-with-go]: https://img.shields.io/badge/Made%20with-Go-00ADD8?style=flat-square&logo=go&logoColor=white
 
-Kaiten is a daemonless, rootless container engine that runs Docker images. It is a single 9 MB binary with no background service, and it stores images in a deduplicated, compressed chunk store, so the same images take much less disk than in Docker.
+Kaiten is a daemonless, rootless container engine that runs Docker images. It runs no background service, and it stores images in a deduplicated, compressed chunk store, so the same images take much less disk than in Docker.
 
-> **Project Status:** Experimental (v0.3.2)
+It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker and Podman are still faster at the first full read of a large file in a fresh container, and Podman uses less memory per running container (see below).
+
+> **Project Status:** Beta (v0.4.0)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
@@ -20,19 +22,20 @@ kaiten exec -it web sh
 kaiten logs -f web
 ```
 
-## Why it is small
+## Comparison with other container runtimes
 
-| | Kaiten | Docker |
-|---|---|---|
-| Install | one 9 MB binary | 265 MB of binaries (dockerd, containerd, runc, CLI, ...) |
-| Idle memory | 0 (no daemon) | ~118 MB (dockerd + containerd) |
-| 6 common alpine images on disk | 281 MB | 743 MB |
-| `run --rm alpine true` | 73 ms | 261 ms |
-| `exec` / `ps` | 8 / 5 ms | 174 / 80 ms |
-| Rebuild after a source change | 59 ms | 508 ms |
-| Change one line of a 200 MB file | +0.2 MB | +200 MB |
+| | Kaiten | Docker | Podman |
+|---|---|---|---|
+| Install | 9 MB | 265 MB of binaries (dockerd, containerd, runc, CLI, ...) | 113 MB of binaries (podman, conmon, runc, netavark, ...) |
+| Idle memory | 0 (no daemon) | ~149 MB (dockerd + containerd) | 0.7 MB (catatonit) |
+| Memory per idle container (10 running) | ~5 MB | ~21 MB, plus the daemons | 0.3 MB |
+| 6 common alpine images on disk | 283 MB | 606 MB | 666 MB |
+| `run --rm alpine true` | 87 ms | 260 ms | 371 ms |
+| `exec` / `ps` | 14 / 5 ms | 131 / 66 ms | 214 / 79 ms |
+| Rebuild after a source change | 68–79 ms | 380–506 ms | 1834–2246 ms |
+| Change one line of a 200 MB file | +0.2 MB | +200 MB | +200 MB |
 
-Docker is faster at the first read of a large file in a fresh container (for example, `node` starts in 684 ms vs 328 ms), because kaiten decompresses image chunks through FUSE.
+Docker and Podman are only faster at the first full read of a large file in a fresh container (a 124 MB file takes 271 ms vs 144 ms in Docker), because kaiten decompresses image chunks the first time a container reads them.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for the method.
 
@@ -41,6 +44,36 @@ See [BENCHMARKS.md](BENCHMARKS.md) for the method.
 - **No extraction.** A container's image is served read-only over FUSE straight from the chunk store; kernel overlayfs adds a writable layer on top, so writes run at native speed.
 - **No daemon.** Each running container has one small supervisor process (~16 MB, similar to containerd-shim); nothing runs when no container does.
 
+## Install
+
+Any Linux distribution, one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Gthamsrim1/kaiten/main/install.sh | bash
+```
+
+With a package manager, which also installs the dependencies and keeps kaiten updated:
+
+| | |
+|---|---|
+| Debian, Ubuntu, Kali, Mint | `curl -fsSL https://gthamsrim1.github.io/kaiten/kaiten.asc \| sudo gpg --dearmor -o /etc/apt/keyrings/kaiten.gpg`<br>`echo "deb [signed-by=/etc/apt/keyrings/kaiten.gpg] https://gthamsrim1.github.io/kaiten/apt stable main" \| sudo tee /etc/apt/sources.list.d/kaiten.list`<br>`sudo apt update && sudo apt install kaiten` |
+| Ubuntu PPA | `sudo add-apt-repository ppa:gthamsrim1/kaiten && sudo apt install kaiten` |
+| Fedora, RHEL, Rocky, Alma | `sudo curl -fsSL -o /etc/yum.repos.d/kaiten.repo https://gthamsrim1.github.io/kaiten/kaiten.repo && sudo dnf install kaiten` |
+| Fedora COPR | `sudo dnf copr enable gthamsrim1/kaiten && sudo dnf install kaiten` |
+| Arch, Manjaro | `yay -S kaiten-bin` |
+| Alpine | `sudo apk add --allow-untrusted kaiten_*.apk` from the [release page](https://github.com/Gthamsrim1/kaiten/releases) |
+| Nix | `nix run github:Gthamsrim1/kaiten -- version` or `nix profile install github:Gthamsrim1/kaiten` |
+| Homebrew on Linux | `brew install gthamsrim1/tap/kaiten` |
+| mise, eget, ubi | `mise use -g ubi:Gthamsrim1/kaiten`, `eget Gthamsrim1/kaiten` |
+| Go | `CGO_ENABLED=0 go install github.com/Gthamsrim1/kaiten/cmd/kaiten@latest` |
+| From Docker | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` |
+| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.4.0` |
+| Dev containers | `"features": {"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}}` |
+
+Each release publishes to all of these automatically, except Alpine, which needs the package from the release page until it is accepted into aports. Releases are signed with the key in [packaging/kaiten-release.asc](packaging/kaiten-release.asc). [packaging/README.md](packaging/README.md) covers how they are built and how to package kaiten for a distribution.
+
+After installing, `kaiten doctor` checks everything rootless containers need and prints the command that fixes each problem, and `kaiten self-update` updates a binary installed by the script.
+
 ## Requirements
 
 - Linux 5.11+ with user namespaces, FUSE and overlayfs (most distributions)
@@ -48,9 +81,11 @@ See [BENCHMARKS.md](BENCHMARKS.md) for the method.
 - `passt` (pasta) for networking and `-p` port publishing. Without it containers use the host network.
 - `nsenter` and `unshare` (util-linux), and a systemd user session for `--memory`, `--cpus`, `--pids-limit`, `pause` and `stats`.
 
+To build from source instead:
+
 ```bash
 sudo apt install uidmap passt
-go build -ldflags="-s -w" -o kaiten ./cmd/kaiten
+CGO_ENABLED=0 go build -ldflags="-s -w" -o kaiten ./cmd/kaiten   # static binary
 ```
 
 No root is needed to run anything. Data lives in `~/.local/share/kaiten` (or `$KAITEN_ROOT`).
@@ -64,9 +99,9 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 | Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit` |
 | Images | `pull push images rmi tag import save load login logout image prune` |
 | Projects | `build up down` (from `kaiten.yml`, see below) |
-| System | `volume create/ls/rm/inspect/prune`, `system df/prune/info`, `version` |
+| System | `volume create/ls/rm/inspect/prune`, `system df/prune/info/check`, `doctor`, `self-update`, `version` |
 
-`run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop -l --stop-signal --stop-timeout --pull`.
+`run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt -l --stop-signal --stop-timeout --pull`.
 
 `kaiten save` writes docker-archive tarballs that `docker load` accepts, and `kaiten load` reads `docker save` output. `kaiten login` and pulls also reuse existing `docker login` credentials.
 
@@ -141,13 +176,25 @@ kaiten run (your user)
      ├─ overlayfs: FUSE lower + per-container upper dir (writes)
      ├─ /dev, volumes, /etc/hosts|hostname|resolv.conf
      └─ pid 1: new pid/uts/ipc/net/cgroup namespaces, /proc, /sys,
-        masked paths, pivot_root, capability drop, user switch, exec
+        masked paths, pivot_root, capability drop, seccomp, user switch, exec
 ```
 
 - The shim records state, writes logs and applies restart policies. With no daemon, `--restart` applies while the shim lives; it does not restart containers after a reboot.
-- `exec` joins the container's namespaces with nsenter.
+- `exec` joins the container's user and pid namespaces with nsenter; a kaiten helper joins the rest, applies the container's capabilities and seccomp filter, switches user and execs the command.
 - pasta provides rootless networking and port publishing.
 - Limits come from a delegated systemd user scope per container.
+
+## Security
+
+- **Rootless.** Root in a container is your own uid outside it; other uids come from your `/etc/subuid` range.
+- **Docker's defaults.** Containers get Docker's default capability set and Docker's default seccomp profile (embedded from [moby/profiles](https://github.com/moby/profiles), compiled to BPF at start), and masked and read-only paths in `/proc` and `/sys` like Docker's. Syscalls newer than the profile's table return `ENOSYS`, so libc falls back instead of failing.
+- **`--security-opt`** accepts `seccomp=unconfined`, `seccomp=PROFILE.json` (Docker's format) and `no-new-privileges`. `--privileged` keeps every capability and disables seccomp, as in Docker.
+- **`exec` is confined like the container**: same capabilities, seccomp filter and namespaces.
+- **Runtime binary hidden.** While kaiten's own binary runs inside a container (pid 1 before exec, `--init`, the exec helper) it is non-dumpable, so container root cannot open it through `/proc/PID/exe` (the CVE-2019-5736 pattern), and no file descriptors other than stdio reach the container's command (CVE-2024-21626).
+
+## Crash safety
+
+Chunks and metadata are fsynced before they are renamed into place, so a crash or power loss leaves either the old file or the complete new one. Reads check each chunk's length and, for compressed chunks, zstd's checksum. `kaiten system check` verifies every chunk's SHA-256 plus every layer, image and tag; `--repair` removes what is damaged, after which pulling the affected images again restores them.
 
 ## Project Structure
 
@@ -156,6 +203,8 @@ cmd/kaiten       CLI
 cmd/kaitenfs     mount a versioned KaitenFS repository
 internal/
     cas/         compressed content-addressed chunk store
+    fsck/        system check: verify and repair the image store
+    seccomp/     Docker-format seccomp profiles compiled to BPF
     chunk/       content-defined chunking
     layer/       OCI layer <-> entries, layer merging, whiteouts
     image/       image metadata, tags, GC, docker-archive, OCI config
@@ -178,6 +227,7 @@ The original versioned filesystem commands now live under `kaiten vfs snapshots|
 ```bash
 go test ./...           # unit, namespace and end-to-end tests
 go test -race ./...
+go test -fuzz FuzzFromTar ./internal/layer   # hostile tar headers
 ```
 
 - **Namespace tests**: tests that need to be root for mounts (FUSE, overlayfs, devpts, capabilities, `pivot_root`) re-run themselves inside `unshare -Urm` through `internal/nstest`, so no real root is needed.
@@ -187,7 +237,7 @@ go test -race ./...
 
 ## Not yet supported
 
-`attach`, healthchecks, user-defined networks (`network create`), anonymous volumes from `VOLUME`, `export`/`history`/`diff`, `cp` into stopped containers, seccomp and AppArmor profiles, logging drivers, swarm, and non-Linux hosts.
+`attach`, healthchecks, user-defined networks (`network create`), anonymous volumes from `VOLUME`, `export`/`history`/`diff`, `cp` into stopped containers, AppArmor and SELinux labels, logging drivers, swarm, and non-Linux hosts.
 
 ## License
 

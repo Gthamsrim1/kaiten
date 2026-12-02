@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: kaiten
+Source: https://github.com/Gthamsrim1/kaiten
+
+Files: *
+Copyright: 2026 Gautham Sriram
+License: BSD-3-Clause
+
+Files: vendor/*
+Copyright: their respective authors (see each module's LICENSE)
+License: BSD-3-Clause or Apache-2.0 or MIT
+
+License: BSD-3-Clause
+ See /usr/share/common-licenses/BSD.

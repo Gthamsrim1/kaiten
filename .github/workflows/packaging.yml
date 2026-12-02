@@ -1,0 +1,37 @@
+name: packaging
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: [".goreleaser.yaml", "packaging/**", ".github/workflows/**", "install.sh", "go.mod"]
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=sign,publish
+        env:
+          GPG_FINGERPRINT: ""
+          GPG_KEY_FILE: ""
+          HOMEBREW_TAP_TOKEN: ""
+          AUR_KEY: ""
+      - run: |
+          ls dist
+          sudo apt-get update -qq && sudo apt-get install -y ./dist/kaiten_*_amd64.deb
+          kaiten version
+          kaiten doctor || true
+      - run: bash -n install.sh && bash install.sh --help

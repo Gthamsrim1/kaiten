@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"runtime/debug"
 	"time"
 
@@ -39,7 +40,10 @@ func mountRootfs(c *container.Container, full bool) (string, error) {
 	if _, err := rofs.Mount(lower, tree, st, rofs.Options{Squash: !full}); err != nil {
 		return "", fmt.Errorf("mount image: %w", err)
 	}
-	go st.TrimWhenIdle(5*time.Second, debug.FreeOSMemory)
+	go st.TrimWhenIdle(5*time.Second, func() {
+		goruntime.GC()
+		debug.FreeOSMemory()
+	})
 
 	rootfs := container.Dir(c.ID, "rootfs")
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s,userxattr", lower, container.Dir(c.ID, "upper"), container.Dir(c.ID, "work"))

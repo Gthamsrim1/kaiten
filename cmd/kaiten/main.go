@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
-const version = "0.3.2"
+var version = "0.4.0"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -26,6 +27,7 @@ var commands = map[string]func([]string){
 	"login": cmdLogin, "logout": cmdLogout, "save": cmdSave, "load": cmdLoad,
 	"push": cmdPush, "commit": cmdCommit, "build": cmdBuild, "up": cmdUp, "down": cmdDown,
 	"volume": cmdVolume, "system": cmdSystem, "info": func([]string) { cmdInfo() },
+	"doctor": cmdDoctor, "self-update": cmdSelfUpdate,
 	"vfs":     cmdVFS,
 	"version": func([]string) { fmt.Println("kaiten", version) },
 	"image": func(args []string) {
@@ -66,6 +68,13 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case pid1.ExecCommand:
+		err := pid1.ExecMain()
+		fmt.Fprintln(os.Stderr, "kaiten:", err)
+		if errors.Is(err, exec.ErrNotFound) {
+			os.Exit(127)
+		}
+		os.Exit(126)
 	case "__cp":
 		if err := cpMain(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "kaiten:", err)
@@ -107,7 +116,8 @@ func usage() {
                inspect  wait  pause  unpause  top  stats  cp  rename  port
   images       pull  push  images  rmi  tag  build  import  save  load  commit
   projects     build  up  down                         (kaiten.yml or a Dockerfile)
-  system       volume  system df|prune|info  login  logout  vfs  version
+  system       volume  system df|prune|info|check  login  logout  vfs  version
+               doctor  self-update
 
   kaiten COMMAND --help shows the options of a command.
 `)

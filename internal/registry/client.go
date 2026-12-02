@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -92,6 +93,11 @@ func (c *Client) authenticate(challenge string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized && c.user != "" && c.scope == "pull" {
+		fmt.Fprintf(os.Stderr, "kaiten: %s rejected the saved credentials, pulling anonymously (`kaiten login %s` with an access token fixes this)\n", c.ref.Registry, c.ref.Registry)
+		c.user, c.pass = "", ""
+		return c.authenticate(challenge)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("auth %s: %s", c.ref.Registry, resp.Status)
 	}

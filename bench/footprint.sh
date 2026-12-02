@@ -2,88 +2,115 @@
 source "$(dirname "$0")/lib.sh"
 report footprint
 N=${N:-10}
+SETTLE=${SETTLE:-12}
 
 size_of() { stat -Lc %s "$@" 2>/dev/null | awk '{s+=$1} END {printf "%.1f", s/1048576}'; }
 
-docker_bins=()
-for b in docker dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init ctr; do
-	p=$(command -v "$b" 2>/dev/null) && docker_bins+=("$p")
-done
-for d in /usr/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins; do
-	[ -d "$d" ] && docker_bins+=("$d"/*)
-done
+engine_bins() {
+	local names=() b p d
+	case $1 in
+	docker) names=(docker dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init ctr) ;;
+	docker-rootless) names=(docker dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init ctr rootlesskit slirp4netns) ;;
+	podman) names=(podman conmon crun runc catatonit) ;;
+	esac
+	for b in "${names[@]}"; do
+		p=$(command -v "$b" 2>/dev/null) && echo "$p"
+	done
+	case $1 in
+	docker*) for d in /usr/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins; do [ -d "$d" ] && ls -d "$d"/*; done ;;
+	podman) for d in /usr/lib/podman /usr/libexec/podman; do [ -d "$d" ] && ls -d "$d"/*; done ;;
+	esac
+	[ "$1" = docker-rootless ] && ls /usr/share/docker.io/contrib/dockerd-rootless.sh 2>/dev/null
+	true
+}
 
 echo "## Install size"
 echo
 echo "| | MB |"
 echo "|---|---:|"
-echo "| kaiten (one static binary) | $(size_of "$K") |"
-have_docker && echo "| docker ($(basename -a "${docker_bins[@]}" | tr '\n' ' ')) | $(size_of "${docker_bins[@]}") |"
+echo "| kaiten (one binary) | $(size_of "$K") |"
+for e in "${ENGINES[@]}"; do
+	mapfile -t bins < <(engine_bins "$e")
+	echo "| $e ($(basename -a "${bins[@]}" | tr '\n' ' ')) | $(size_of "${bins[@]}") |"
+done
 echo
 
 echo "## Idle memory (no containers running)"
 echo
 cleanup_kaiten
-echo "| | RSS MB |"
-echo "|---|---:|"
-echo "| kaiten | 0 (no daemon) |"
-if have_docker; then
-	daemons=$(pgrep -x 'dockerd|containerd' | tr '\n' ' ')
-	echo "| docker (dockerd + containerd) | $(rss_mb $daemons) |"
-fi
+cleanup_engines fp1 $(seq -f 'fpn%g' "$N")
+declare -A daemons
+echo "| | RSS MB | processes |"
+echo "|---|---:|---|"
+echo "| kaiten | 0 | none |"
+for e in "${ENGINES[@]}"; do
+	daemons[$e]=$(daemon_pids "$e")
+	if [ -n "${daemons[$e]// /}" ]; then
+		echo "| $e | $(rss_mb ${daemons[$e]}) | $(ps -o comm= -p "$(echo ${daemons[$e]} | tr ' ' ',')" | sort | uniq -c | awk '{printf "%s%s", (NR>1?", ":""), ($1>1? $2" ×"$1 : $2)}') |"
+	else
+		echo "| $e | 0 | none |"
+	fi
+done
 echo
 
 k pull alpine >/dev/null 2>&1
-have_docker && docker pull -q alpine >/dev/null 2>&1
+for e in "${ENGINES[@]}"; do eng "$e" pull -q alpine >/dev/null 2>&1; done
+
+daemon_mb() { [ -n "${daemons[$1]// /}" ] && rss_mb ${daemons[$1]} || echo 0; }
+rmnow() { [ "$1" = podman ] && echo "-t 0"; true; }
+sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", a-b}'; }
 
 k run -d --name fp1 --network none alpine sleep 600 >/dev/null
-sleep 1
+sleep "$SETTLE"
 shim=$(kaiten_shims)
 init=$("$K" inspect fp1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["State"]["Pid"])')
-echo "## One idle container (alpine sleep)"
+echo "## One idle container (alpine sleep, measured after ${SETTLE} s)"
 echo
-echo "| | runtime RSS MB | runtime PSS MB | container process RSS MB |"
-echo "|---|---:|---:|---:|"
-echo "| kaiten (shim, includes the FUSE image server) | $(rss_mb $shim) | $(pss_mb $shim) | $(rss_mb "$init") |"
-if have_docker; then
-	before=$(rss_mb $daemons)
-	docker run -d --name fp1 --network none alpine sleep 600 >/dev/null
-	sleep 1
-	dpid=$(docker inspect -f '{{.State.Pid}}' fp1)
-	dshim=$(ps -o ppid= -p "$dpid" | tr -d ' ')
-	after=$(rss_mb $daemons)
-	echo "| docker (containerd-shim; daemons grew $(awk -v a="$after" -v b="$before" 'BEGIN{printf "%.1f", a-b}') MB) | $(rss_mb "$dshim") | n/a (root) | $(rss_mb "$dpid") |"
-	docker rm -f fp1 >/dev/null
-fi
+echo "| | runtime RSS MB | runtime PSS MB | container process RSS MB | daemons grew MB |"
+echo "|---|---:|---:|---:|---:|"
+echo "| kaiten (shim, includes the FUSE image server) | $(rss_mb $shim) | $(pss_mb $shim) | $(rss_mb "$init") | 0 |"
 k rm -f fp1 >/dev/null
+for e in "${ENGINES[@]}"; do
+	before=$(daemon_mb "$e")
+	eng "$e" run -d --name fp1 --network none alpine sleep 600 >/dev/null
+	sleep "$SETTLE"
+	pid=$(eng "$e" inspect -f '{{.State.Pid}}' fp1)
+	rt=$(runtime_pid "$e" fp1)
+	pss="n/a (root)"
+	rootless "$e" && pss=$(pss_mb "$rt")
+	echo "| $e ($(ps -o comm= -p "$rt")) | $(rss_mb "$rt") | $pss | $(rss_mb "$pid") | $(sub "$(daemon_mb "$e")" "$before") |"
+	eng "$e" rm -f $(rmnow "$e") fp1 >/dev/null
+done
 echo
 
-echo "## $N concurrent containers (alpine sleep)"
+names() { for i in $(seq "$N"); do echo "fpn$i"; done; }
+echo "## $N concurrent containers (alpine sleep, memory measured after ${SETTLE} s)"
 echo
-echo "| | start all (ms) | runtime RSS MB total | per container MB | stop+remove all (ms) |"
+echo "| | start all (ms) | runtime MB total | per container MB | stop+remove all (ms) |"
 echo "|---|---:|---:|---:|---:|"
 s=$(now_ms)
-for i in $(seq "$N"); do k run -d --name "fpn$i" --network none alpine sleep 600 >/dev/null; done
+for n in $(names); do k run -d --name "$n" --network none alpine sleep 600 >/dev/null; done
 t_start=$(($(now_ms) - s))
-sleep 1
-shims=$(kaiten_shims | tr '\n' ' ')
-total=$(pss_mb $shims)
+sleep "$SETTLE"
+total=$(pss_mb $(kaiten_shims | tr '\n' ' '))
 s=$(now_ms)
-"$K" rm -f $(for i in $(seq "$N"); do echo "fpn$i"; done) >/dev/null
+"$K" rm -f $(names) >/dev/null
 t_rm=$(($(now_ms) - s))
 echo "| kaiten (PSS of shims) | $t_start | $total | $(awk -v t="$total" -v n="$N" 'BEGIN{printf "%.1f", t/n}') | $t_rm |"
 
-if have_docker; then
-	base=$(rss_mb $daemons)
+for e in "${ENGINES[@]}"; do
+	base=$(daemon_mb "$e")
 	s=$(now_ms)
-	for i in $(seq "$N"); do docker run -d --name "fpn$i" --network none alpine sleep 600 >/dev/null; done
+	for n in $(names); do eng "$e" run -d --name "$n" --network none alpine sleep 600 >/dev/null; done
 	t_start=$(($(now_ms) - s))
-	sleep 1
-	dshims=$(for i in $(seq "$N"); do ps -o ppid= -p "$(docker inspect -f '{{.State.Pid}}' "fpn$i")"; done | tr -d ' ' | tr '\n' ' ')
-	grow=$(awk -v a="$(rss_mb $daemons)" -v b="$base" 'BEGIN{printf "%.1f", a-b}')
-	total=$(awk -v a="$(rss_mb $dshims)" -v g="$grow" 'BEGIN{printf "%.1f", a+g}')
+	sleep "$SETTLE"
+	rts=$(for n in $(names); do runtime_pid "$e" "$n"; done | tr '\n' ' ')
+	total=$(awk -v a="$(mem_mb "$e" $rts)" -v g="$(sub "$(daemon_mb "$e")" "$base")" 'BEGIN{printf "%.1f", a+g}')
 	s=$(now_ms)
-	docker rm -f $(for i in $(seq "$N"); do echo "fpn$i"; done) >/dev/null
+	eng "$e" rm -f $(rmnow "$e") $(names) >/dev/null
 	t_rm=$(($(now_ms) - s))
-	echo "| docker (RSS of shims + daemon growth, plus $(rss_mb $daemons) MB of daemons) | $t_start | $total | $(awk -v t="$total" -v n="$N" 'BEGIN{printf "%.1f", t/n}') | $t_rm |"
-fi
+	kind="RSS"
+	rootless "$e" && kind="PSS"
+	echo "| $e ($kind of runtime processes + daemon growth, plus $(daemon_mb "$e") MB of daemons) | $t_start | $total | $(awk -v t="$total" -v n="$N" 'BEGIN{printf "%.1f", t/n}') | $t_rm |"
+done
+true

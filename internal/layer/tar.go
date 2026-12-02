@@ -73,7 +73,11 @@ func fromHeader(hdr *tar.Header) (Entry, bool) {
 	case base == opaqueMarker:
 		return Entry{Path: dir, Kind: Opaque}, true
 	case strings.HasPrefix(base, whiteoutPrefix):
-		return Entry{Path: path.Join(dir, strings.TrimPrefix(base, whiteoutPrefix)), Kind: Whiteout}, true
+		name := strings.TrimPrefix(base, whiteoutPrefix)
+		if name == "" || name == "." || name == ".." {
+			return Entry{}, false
+		}
+		return Entry{Path: path.Join(dir, name), Kind: Whiteout}, true
 	}
 
 	e := Entry{

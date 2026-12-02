@@ -6,7 +6,6 @@ package cas
 
 import (
 	"errors"
-	"runtime"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -22,10 +21,10 @@ var (
 		e, _ := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
 		return e
 	})
-	decoder = sync.OnceValue(func() *zstd.Decoder {
-		d, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(min(runtime.GOMAXPROCS(0), 8)), zstd.WithDecoderLowmem(true))
+	decoders = sync.Pool{New: func() any {
+		d, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 		return d
-	})
+	}}
 )
 
 func encode(data []byte) []byte {
@@ -46,7 +45,9 @@ func decodeInto(obj, dst []byte) ([]byte, error) {
 	case encRaw:
 		return append(dst[:0], obj[1:]...), nil
 	case encZstd:
-		return decoder().DecodeAll(obj[1:], dst[:0])
+		d := decoders.Get().(*zstd.Decoder)
+		defer decoders.Put(d)
+		return d.DecodeAll(obj[1:], dst[:0])
 	}
 	return nil, errors.New("unknown object encoding")
 }

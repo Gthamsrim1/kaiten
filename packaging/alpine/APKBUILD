@@ -1,0 +1,23 @@
+pkgname=kaiten
+pkgver=0.0.0
+pkgrel=0
+pkgdesc="Daemonless, rootless container engine that runs Docker images"
+url="https://github.com/Gthamsrim1/kaiten"
+arch="x86_64 aarch64"
+license="BSD-3-Clause"
+depends="shadow-uidmap passt util-linux-misc"
+makedepends="go>=1.26"
+source="https://github.com/Gthamsrim1/kaiten/releases/download/v$pkgver/kaiten-$pkgver.tar.gz"
+options="!check net"
+
+build() {
+	export CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath"
+	go build -ldflags "-s -w -X main.version=$pkgver" -o kaiten ./cmd/kaiten
+}
+
+package() {
+	install -Dm755 kaiten "$pkgdir"/usr/bin/kaiten
+	install -Dm644 LICENSE "$pkgdir"/usr/share/licenses/$pkgname/LICENSE
+}
+
+sha512sums="SKIP"

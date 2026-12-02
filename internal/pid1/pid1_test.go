@@ -65,7 +65,8 @@ func TestDropCaps(t *testing.T) {
 	}
 	goruntime.LockOSThread()
 	defer goruntime.UnlockOSThread()
-	if err := dropCaps([]string{"net_admin"}, []string{"CAP_MKNOD"}); err != nil {
+	kept, err := dropCaps([]string{"net_admin"}, []string{"CAP_MKNOD"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	set := boundingSet(t)
@@ -73,8 +74,11 @@ func TestDropCaps(t *testing.T) {
 		if has(set, name) != want {
 			t.Errorf("%s in bounding set = %v, want %v", name, !want, want)
 		}
+		if kept[name] != want {
+			t.Errorf("%s kept = %v, want %v", name, kept[name], want)
+		}
 	}
-	if err := dropCaps(nil, []string{"NOT_A_CAP"}); err == nil {
+	if _, err := dropCaps(nil, []string{"NOT_A_CAP"}); err == nil {
 		t.Error("unknown capability accepted")
 	}
 }
@@ -85,7 +89,7 @@ func TestDropAllThenAdd(t *testing.T) {
 	}
 	goruntime.LockOSThread()
 	defer goruntime.UnlockOSThread()
-	if err := dropCaps([]string{"KILL"}, []string{"ALL"}); err != nil {
+	if _, err := dropCaps([]string{"KILL"}, []string{"ALL"}); err != nil {
 		t.Fatal(err)
 	}
 	if set := boundingSet(t); set != 1<<capNames["KILL"] {

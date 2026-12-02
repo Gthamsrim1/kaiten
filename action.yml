@@ -1,0 +1,19 @@
+name: Setup kaiten
+description: Install kaiten, a daemonless rootless container engine that runs Docker images
+branding:
+  icon: box
+  color: orange
+inputs:
+  version:
+    description: Release tag to install; the newest release when empty
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KAITEN_VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" --system --yes ${KAITEN_VERSION:+--version "$KAITEN_VERSION"}
+    - shell: bash
+      run: kaiten doctor

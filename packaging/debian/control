@@ -1,0 +1,16 @@
+Source: kaiten
+Section: admin
+Priority: optional
+Maintainer: Gautham Sriram <Gthamsrim1@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), golang-1.26-go | golang-go (>= 2:1.26)
+Standards-Version: 4.7.0
+Homepage: https://github.com/Gthamsrim1/kaiten
+Rules-Requires-Root: no
+
+Package: kaiten
+Architecture: amd64 arm64
+Depends: uidmap, passt, util-linux, ${misc:Depends}
+Description: daemonless, rootless container engine for Docker images
+ Kaiten runs Docker images without a daemon or root. Images live in a
+ deduplicated, compressed chunk store served over FUSE, with overlayfs for
+ writes, so the same images take much less disk than in Docker.
