@@ -80,17 +80,17 @@ func cmdSelfUpdate(args []string) {
 }
 
 func latestTag() (string, error) {
-	data, err := download("https://api.github.com/repos/Gthamsrim1/kaiten/releases?per_page=1")
+	data, err := download("https://api.github.com/repos/Gthamsrim1/kaiten/releases/latest")
 	if err != nil {
 		return "", err
 	}
-	var list []struct {
+	var latest struct {
 		Tag string `json:"tag_name"`
 	}
-	if err := json.Unmarshal(data, &list); err != nil || len(list) == 0 {
+	if err := json.Unmarshal(data, &latest); err != nil || latest.Tag == "" {
 		return "", fmt.Errorf("no releases found at %s", releases)
 	}
-	return list[0].Tag, nil
+	return latest.Tag, nil
 }
 
 func download(url string) ([]byte, error) {

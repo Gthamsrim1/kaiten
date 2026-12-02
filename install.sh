@@ -76,8 +76,8 @@ ok "Linux $(uname -r), $ARCH"
 
 fetch() { if have curl; then curl -fsSL "$@"; else wget -qO- "$@"; fi; }
 if [ -z "$VERSION" ]; then
-	VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" |
-		grep -m1 '"tag_name"' | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/') || true
+	VERSION=$(fetch "https://api.github.com/repos/$REPO/releases/latest" |
+		sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p') || true
 	[ -n "$VERSION" ] || die "could not find the latest release; pass --version"
 fi
 step "installing kaiten $VERSION to $BIN"
