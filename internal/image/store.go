@@ -82,6 +82,11 @@ func load(id string) (*Image, error) {
 	return &img, err
 }
 
+func Exists(id string) bool {
+	_, err := os.Stat(home.Path("images", hexOf(id)+".json"))
+	return err == nil
+}
+
 func Remove(id string) error {
 	return os.Remove(home.Path("images", hexOf(id)+".json"))
 }

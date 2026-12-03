@@ -7,8 +7,6 @@ package image
 import (
 	"archive/tar"
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +32,8 @@ func SaveArchive(w io.Writer, names []string) error {
 	}
 	tw := tar.NewWriter(w)
 	var manifest []archiveManifest
+	var index []ociDescriptor
+	written := map[string]bool{}
 
 	for _, name := range names {
 		img, err := Get(name)
@@ -46,31 +46,43 @@ func SaveArchive(w io.Writer, names []string) error {
 		}
 
 		var diffIDs []string
+		var layers []ociDescriptor
 		for _, d := range img.Layers {
 			t, err := LayerTarball(d, st, false)
 			if err != nil {
 				return err
 			}
-			member := hexOf(t.DiffID) + "/layer.tar"
-			err = writeMember(tw, member, t.Size, t.File)
+			member := blobMember(t.DiffID)
+			if !written[member] {
+				err = writeMember(tw, member, t.Size, t.File)
+			}
 			t.Close()
 			if err != nil {
 				return err
 			}
+			written[member] = true
 			RememberDiffID(t.DiffID, d)
 			diffIDs = append(diffIDs, t.DiffID)
 			m.Layers = append(m.Layers, member)
+			layers = append(layers, ociDescriptor{MediaType: "application/vnd.oci.image.layer.v1.tar", Digest: t.DiffID, Size: t.Size})
 		}
 
-		cfg := OCIConfig(img, diffIDs)
-		s := sha256.Sum256(cfg)
-		m.Config = hex.EncodeToString(s[:]) + ".json"
-		if err := writeMember(tw, m.Config, int64(len(cfg)), strings.NewReader(string(cfg))); err != nil {
+		cfgDesc, err := writeBlob(tw, OCIConfig(img, diffIDs))
+		if err != nil {
 			return err
 		}
+		m.Config = blobMember(cfgDesc.Digest)
 		manifest = append(manifest, m)
+		descs, err := writeOCIManifest(tw, cfgDesc, layers, m.RepoTags)
+		if err != nil {
+			return err
+		}
+		index = append(index, descs...)
 	}
 
+	if err := writeOCIIndex(tw, index); err != nil {
+		return err
+	}
 	data, _ := json.Marshal(manifest)
 	if err := writeMember(tw, "manifest.json", int64(len(data)), strings.NewReader(string(data))); err != nil {
 		return err
@@ -107,7 +119,10 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 	}
 	var manifest []archiveManifest
 	if err := json.Unmarshal(small["manifest.json"], &manifest); err != nil {
-		return nil, errors.New("not a docker archive: missing manifest.json")
+		var ok bool
+		if manifest, ok = manifestFromIndex(small); !ok {
+			return nil, errors.New("not an image archive: no manifest.json or OCI index.json")
+		}
 	}
 
 	type config struct {

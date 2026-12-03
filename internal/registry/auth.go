@@ -7,7 +7,6 @@ package registry
 import (
 	"encoding/base64"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/home"
@@ -21,32 +20,43 @@ type authFile struct {
 }
 
 func Credentials(registry string) (user, pass string) {
-	dir := os.Getenv("DOCKER_CONFIG")
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("HOME"), ".docker")
+	var own authFile
+	home.ReadJSON(authPath(), &own)
+	if u, p := own.lookup(registry); u != "" {
+		return u, p
 	}
-	for _, p := range []string{authPath(), filepath.Join(dir, "config.json")} {
-		var f authFile
-		if home.ReadJSON(p, &f) != nil {
+	cfg := readDockerConfig()
+	if h := cfg.helperFor(registry); h != "" {
+		if u, p := helperGet(h, registry); u != "" {
+			return u, p
+		}
+	}
+	return cfg.lookup(registry)
+}
+
+func (f authFile) lookup(registry string) (string, string) {
+	for key, a := range f.Auths {
+		if !serverKey(key) || authKey(key) != registry {
 			continue
 		}
-		for key, a := range f.Auths {
-			if !serverKey(key) || authKey(key) != registry {
-				continue
-			}
-			raw, err := base64.StdEncoding.DecodeString(a.Auth)
-			if err != nil {
-				continue
-			}
-			if u, p, ok := strings.Cut(string(raw), ":"); ok {
-				return u, p
-			}
+		raw, err := base64.StdEncoding.DecodeString(a.Auth)
+		if err != nil {
+			continue
+		}
+		if u, p, ok := strings.Cut(string(raw), ":"); ok {
+			return u, p
 		}
 	}
 	return "", ""
 }
 
-func SaveCredentials(registry, user, pass string) error {
+func SaveCredentials(registry, user, pass string) (string, error) {
+	if h := readDockerConfig().helperFor(registry); h != "" {
+		if err := helperStore(h, registry, user, pass); err != nil {
+			return "", err
+		}
+		return "docker-credential-" + h, nil
+	}
 	var f authFile
 	_ = home.ReadJSON(authPath(), &f)
 	if f.Auths == nil {
@@ -58,14 +68,20 @@ func SaveCredentials(registry, user, pass string) error {
 	entry.Auth = base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 	f.Auths[registry] = entry
 	if err := home.WriteJSON(authPath(), f); err != nil {
-		return err
+		return "", err
 	}
-	return os.Chmod(authPath(), 0o600)
+	return authPath(), os.Chmod(authPath(), 0o600)
 }
 
 func RemoveCredentials(registry string) error {
+	if h := readDockerConfig().helperFor(registry); h != "" {
+		helperErase(h, registry)
+	}
 	var f authFile
 	if err := home.ReadJSON(authPath(), &f); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
 	delete(f.Auths, registry)

@@ -50,6 +50,8 @@ nfpms:
         packager: deb
       - src: LICENSE
         dst: /usr/share/licenses/kaiten/LICENSE
+      - src: packaging/systemd/kaiten-boot.service
+        dst: /usr/lib/systemd/user/kaiten-boot.service
     scripts:
       postinstall: packaging/postinstall.sh
     overrides:

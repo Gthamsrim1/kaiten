@@ -61,6 +61,24 @@ func TestParseMountsSpecs(t *testing.T) {
 	if _, err := ParseMounts([]string{"nocolon"}, nil); err == nil {
 		t.Error("invalid volume accepted")
 	}
+	for _, bad := range []string{"x/../../..:/data", "a/b:/data", "-x:/data", "x\\y:/data"} {
+		if _, err := ParseMounts([]string{bad}, nil); err == nil {
+			t.Errorf("named volume %q escapes the volume directory", bad)
+		}
+	}
+}
+
+func TestCheckVolumeName(t *testing.T) {
+	for _, good := range []string{"pgdata", "shop_pgdata", "a", "v1.2-x"} {
+		if err := CheckVolumeName(good); err != nil {
+			t.Errorf("%q rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../x", "a/b", "a/../..", "/abs", "-x", "_x", "a\x00b", "a b"} {
+		if err := CheckVolumeName(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
 }
 
 func TestParseBytesSizes(t *testing.T) {

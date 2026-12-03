@@ -29,36 +29,76 @@ func cmdPull(args []string) {
 }
 
 func cmdImages(args []string) {
-	cmd := newCommand("images", "[OPTIONS]")
+	cmd := newCommand("images", "[OPTIONS] [REPOSITORY[:TAG]]")
 	quiet := cmd.bool("q,quiet", "only print image IDs")
-	cmd.parse(args)
+	showAll := cmd.bool("a,all", "also show intermediate build images")
+	format := cmd.string("format", "", "Go template, 'table TEMPLATE' or 'json'")
+	filterList := cmd.list("f,filter", "filter: dangling, reference, label")
+	noTrunc := cmd.bool("no-trunc", "do not truncate IDs")
+	rest := cmd.parse(args)
+	f := parseFilters(*filterList)
+	f.check("dangling", "reference", "label")
+	if len(rest) > 0 {
+		f["reference"] = append(f["reference"], rest[0])
+	}
 
 	imgs, err := image.List()
 	if err != nil {
 		fatal(err)
 	}
+	tags := loadTagIndex()
+	users := map[string]int{}
+	if list, err := container.List(); err == nil {
+		for _, c := range list {
+			users[c.Config.ImageID]++
+		}
+	}
 	var rows [][]string
+	var formatted []any
 	count := 0
 	for _, img := range imgs {
-		if img.Intermediate {
+		if img.Intermediate && !*showAll {
+			continue
+		}
+		names := tags[img.ID]
+		if !imageMatch(img, names, f) {
 			continue
 		}
 		count++
+		id := image.ShortID(img.ID)
+		if *noTrunc {
+			id = img.ID
+		}
 		if *quiet {
-			fmt.Println(image.ShortID(img.ID))
+			fmt.Println(id)
 			continue
 		}
-		tags := image.TagsOf(img.ID)
-		if len(tags) == 0 {
-			tags = []string{dimmed("untagged")}
+		if *format != "" {
+			if len(names) == 0 {
+				names = []string{"<none>:<none>"}
+			}
+			for _, n := range names {
+				formatted = append(formatted, newImageRow(img, n, id, users[img.ID]))
+			}
+			continue
+		}
+		if len(names) == 0 {
+			names = []string{dimmed("untagged")}
 		}
 		used := ""
-		if n := len(containersUsing(img.ID)); n > 0 {
+		if n := users[img.ID]; n > 0 {
 			used = good(fmt.Sprintf("● %d %s", n, plural(n, "container", "containers")))
 		}
-		for _, t := range tags {
+		for _, t := range names {
 			rows = append(rows, []string{t, dimmed(image.ShortID(img.ID)[:8]), progress.Human(img.Size), dimmed(ago(img.Created) + " ago"), used})
 		}
+	}
+	if *format != "" {
+		if *format == "json" {
+			*format = "{{json .}}"
+		}
+		printFormatted(*format, formatted, imageHeaders)
+		return
 	}
 	if *quiet {
 		return
@@ -116,15 +156,17 @@ func removeImage(name string, force bool) error {
 			return nil
 		}
 	}
-	if users := containersUsing(img.ID); len(users) > 0 {
-		return fmt.Errorf("image %s is used by container %s", name, users[0])
-	}
-	for _, t := range tags {
-		image.Untag(t)
-		fmt.Println(dimmed("○"), "untagged", t)
-	}
-	fmt.Println(good("●"), "removed image", image.ShortID(img.ID))
-	return image.Remove(img.ID)
+	return container.WithLock(func() error {
+		if users := containersUsing(img.ID); len(users) > 0 {
+			return fmt.Errorf("image %s is used by container %s", name, users[0])
+		}
+		for _, t := range tags {
+			image.Untag(t)
+			fmt.Println(dimmed("○"), "untagged", t)
+		}
+		fmt.Println(good("●"), "removed image", image.ShortID(img.ID))
+		return image.Remove(img.ID)
+	})
 }
 
 func containersUsing(id string) []string {
@@ -185,10 +227,11 @@ func cmdLogin(args []string) {
 		line, _ := in.ReadString('\n')
 		*pass = strings.TrimSpace(line)
 	}
-	if err := registry.SaveCredentials(server, *user, *pass); err != nil {
+	where, err := registry.SaveCredentials(server, *user, *pass)
+	if err != nil {
 		fatal(err)
 	}
-	fmt.Println("Login credentials saved for", server)
+	fmt.Println("Login credentials for", server, "saved in", where)
 }
 
 func cmdLogout(args []string) {

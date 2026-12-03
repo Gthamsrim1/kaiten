@@ -24,6 +24,10 @@ type Client struct {
 	user   string
 	pass   string
 	scheme string
+	host   string
+	top    string
+
+	extraScopes []string
 }
 
 func New(ref image.Ref, push bool) *Client {
@@ -39,7 +43,11 @@ func New(ref image.Ref, push bool) *Client {
 }
 
 func (c *Client) url(path string) string {
-	return fmt.Sprintf("%s://%s/v2/%s/%s", c.scheme, c.ref.Host(), c.ref.Repo, path)
+	host := c.ref.Host()
+	if c.host != "" {
+		host = c.host
+	}
+	return fmt.Sprintf("%s://%s/v2/%s/%s", c.scheme, host, c.ref.Repo, path)
 }
 
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
@@ -80,12 +88,21 @@ func (c *Client) authenticate(challenge string) error {
 		return nil
 	}
 
-	q := url.Values{"service": {params["service"]}, "scope": {"repository:" + c.ref.Repo + ":" + c.scope}}
+	q := url.Values{"service": {params["service"]}, "scope": append([]string{"repository:" + c.ref.Repo + ":" + c.scope}, c.extraScopes...)}
 	req, err := http.NewRequest("GET", params["realm"]+"?"+q.Encode(), nil)
+	if c.user == "<token>" {
+		q.Set("grant_type", "refresh_token")
+		q.Set("refresh_token", c.pass)
+		q.Set("client_id", "kaiten")
+		req, err = http.NewRequest("POST", params["realm"], strings.NewReader(q.Encode()))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if c.user != "" {
+	if c.user != "" && c.user != "<token>" {
 		req.SetBasicAuth(c.user, c.pass)
 	}
 	resp, err := c.http.Do(req)

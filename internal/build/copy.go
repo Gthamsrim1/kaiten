@@ -24,7 +24,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/passwd"
 )
 
-func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
+func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, error) {
 	var from, chown string
 	var args []string
 	for _, f := range strings.Fields(spec) {
@@ -78,6 +78,8 @@ func (b *Builder) copy(st *state, spec string, ctx string) (bool, error) {
 			return false, err
 		}
 		return existed, cachePut(key, st.img.ID)
+	} else if add {
+		entries, err = addFromContext(ctx, srcs, dst, toDir)
 	} else {
 		entries, err = copyFromContext(ctx, srcs, dst, toDir)
 	}
@@ -142,11 +144,17 @@ func copyFromContext(ctx string, srcs []string, dst string, toDir bool) ([]layer
 	var out []layer.Entry
 
 	for _, src := range srcs {
+		if rel := filepath.Clean(src); rel == ".." || strings.HasPrefix(rel, "../") {
+			return nil, fmt.Errorf("%s: forbidden path outside the build context", src)
+		}
 		matches, _ := filepath.Glob(filepath.Join(ctx, src))
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("%s: no such file in the build context", src)
 		}
 		for _, m := range matches {
+			if err := inContext(ctx, m); err != nil {
+				return nil, fmt.Errorf("%s: %w", src, err)
+			}
 			info, err := os.Stat(m)
 			if err != nil {
 				return nil, err
@@ -163,6 +171,21 @@ func copyFromContext(ctx string, srcs []string, dst string, toDir bool) ([]layer
 		}
 	}
 	return out, st.Sync()
+}
+
+func inContext(ctx, p string) error {
+	root, err := filepath.EvalSymlinks(ctx)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("forbidden path outside the build context (through a symlink to %s)", dir)
+	}
+	return nil
 }
 
 func walkContext(ctx, root, dst string, ignore []string, st *cas.Store) ([]layer.Entry, error) {

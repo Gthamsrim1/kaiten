@@ -25,10 +25,11 @@ const (
 )
 
 type Descriptor struct {
-	MediaType string    `json:"mediaType"`
-	Digest    string    `json:"digest"`
-	Size      int64     `json:"size"`
-	Platform  *Platform `json:"platform,omitempty"`
+	MediaType   string            `json:"mediaType"`
+	Digest      string            `json:"digest"`
+	Size        int64             `json:"size"`
+	Platform    *Platform         `json:"platform,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type Platform struct {
@@ -47,18 +48,52 @@ type Manifest struct {
 
 func (c *Client) Resolve() (*Manifest, string, error) {
 	m, digest, err := c.manifest(c.ref.Reference())
+	c.top = digest
 	if err != nil || len(m.Manifests) == 0 {
 		return m, digest, err
 	}
 
-	want := Platform{OS: "linux", Architecture: goruntime.GOARCH, Variant: armVariant()}
+	if d, ok := pickPlatform(m.Manifests, compatiblePlatforms(goruntime.GOARCH, armVariant())); ok {
+		return c.manifest(d.Digest)
+	}
+	var offered []string
 	for _, d := range m.Manifests {
-		p := d.Platform
-		if p != nil && p.OS == want.OS && p.Architecture == want.Architecture && (want.Variant == "" || p.Variant == want.Variant) {
-			return c.manifest(d.Digest)
+		if p := d.Platform; p != nil && p.OS != "unknown" {
+			offered = append(offered, strings.TrimSuffix(p.OS+"/"+p.Architecture+"/"+p.Variant, "/"))
 		}
 	}
-	return nil, "", fmt.Errorf("%s has no image for linux/%s", c.ref, want.Architecture)
+	return nil, "", fmt.Errorf("%s has no image for linux/%s (it offers %s)", c.ref, goruntime.GOARCH, strings.Join(offered, ", "))
+}
+
+func compatiblePlatforms(arch, variant string) []Platform {
+	switch arch {
+	case "amd64":
+		return []Platform{{Architecture: "amd64"}, {Architecture: "386"}}
+	case "arm64":
+		return []Platform{{Architecture: "arm64", Variant: variant}, {Architecture: "arm", Variant: "v8"}, {Architecture: "arm", Variant: "v7"},
+			{Architecture: "arm", Variant: "v6"}, {Architecture: "arm", Variant: "v5"}}
+	case "arm":
+		out := []Platform{}
+		for _, v := range []string{"v7", "v6", "v5"} {
+			if variant == "" || v <= variant {
+				out = append(out, Platform{Architecture: "arm", Variant: v})
+			}
+		}
+		return out
+	}
+	return []Platform{{Architecture: arch, Variant: variant}}
+}
+
+func pickPlatform(ds []Descriptor, wants []Platform) (Descriptor, bool) {
+	for _, want := range wants {
+		for _, d := range ds {
+			p := d.Platform
+			if p != nil && p.OS == "linux" && p.Architecture == want.Architecture && (p.Variant == "" || want.Variant == "" || p.Variant == want.Variant) {
+				return d, true
+			}
+		}
+	}
+	return Descriptor{}, false
 }
 
 func (c *Client) manifest(ref string) (*Manifest, string, error) {
@@ -92,16 +127,11 @@ func (c *Client) manifest(ref string) (*Manifest, string, error) {
 }
 
 func (c *Client) Blob(digest string) (io.ReadCloser, error) {
-	req, _ := http.NewRequest("GET", c.url("blobs/"+digest), nil)
-	resp, err := c.Do(req)
+	body, err := c.blobFrom(digest, 0)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		return nil, httpError(resp, "blob "+digest[:19])
-	}
-	return resp.Body, nil
+	return &resumable{c: c, digest: digest, body: body}, nil
 }
 
 func armVariant() string {

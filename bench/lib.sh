@@ -82,7 +82,7 @@ report() {
 	exec > >(tee "$OUT/$1.md") 2>&1
 	echo "# $1"
 	echo
-	echo "_$(date -u +%Y-%m-%dT%H:%MZ), $(uname -r), $(nproc) CPUs, kaiten $("$K" version | cut -d' ' -f2)_"
+	echo "_$(date -u +%Y-%m-%dT%H:%MZ), $(uname -r), $(nproc) CPUs, kaiten $("$K" version | head -1 | cut -d' ' -f2)_"
 	echo
 	if [ -n "${BENCH_MISSING:-}" ]; then
 		echo "_Not reachable, left out: ${BENCH_MISSING% }_"

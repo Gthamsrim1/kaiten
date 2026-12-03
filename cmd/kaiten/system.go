@@ -10,89 +10,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
-	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
-
-func cmdVolume(args []string) {
-	if len(args) == 0 {
-		fatalf("usage: kaiten volume create|ls|rm|inspect|prune")
-	}
-	switch args[0] {
-	case "create":
-		for _, n := range args[1:] {
-			if err := os.MkdirAll(container.VolumeDir(n), 0o755); err != nil {
-				fatal(err)
-			}
-			fmt.Println(n)
-		}
-	case "ls", "list":
-		w := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
-		fmt.Fprintln(w, "DRIVER\tVOLUME NAME")
-		for _, v := range volumes() {
-			fmt.Fprintf(w, "local\t%s\n", v)
-		}
-		w.Flush()
-	case "inspect":
-		for _, n := range args[1:] {
-			fmt.Printf("{\"Name\": %q, \"Mountpoint\": %q}\n", n, container.VolumeDir(n))
-		}
-	case "rm", "remove":
-		for _, n := range args[1:] {
-			removeVolume(n)
-		}
-	case "prune":
-		for _, v := range volumes() {
-			if len(volumeUsers(v)) == 0 {
-				removeVolume(v)
-			}
-		}
-	default:
-		fatalf("unknown volume command %q", args[0])
-	}
-}
-
-func volumes() []string {
-	dirs, _ := filepath.Glob(home.Path("volumes", "*"))
-	var out []string
-	for _, d := range dirs {
-		out = append(out, filepath.Base(d))
-	}
-	return out
-}
-
-func volumeUsers(name string) []string {
-	list, _ := container.List()
-	var out []string
-	for _, c := range list {
-		for _, m := range c.Config.Mounts {
-			if m.Type == "volume" && m.Source == name {
-				out = append(out, c.Name)
-			}
-		}
-	}
-	return out
-}
-
-func removeVolume(n string) {
-	if users := volumeUsers(n); len(users) > 0 {
-		fatalf("volume %s is in use by container %s", n, users[0])
-	}
-	if err := runtime.Remove(home.Path("volumes", n)); err != nil {
-		fatal(err)
-	}
-	fmt.Println(n)
-}
 
 func cmdSystem(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: kaiten system df|prune|info|check")
+		fatalf("usage: kaiten system df|prune|info|check|boot|service")
 	}
 	switch args[0] {
 	case "df":
@@ -106,11 +34,16 @@ func cmdSystem(args []string) {
 				}
 			}
 		}
+		pruneBuildCache(0, false)
 		cmdImagePrune(args[1:])
 	case "info":
 		cmdInfo()
 	case "check":
 		systemCheck(args[1:])
+	case "boot":
+		cmdBoot(args[1:])
+	case "service":
+		cmdService(args[1:])
 	default:
 		fatalf("unknown system command %q", args[0])
 	}

@@ -61,6 +61,11 @@ func local(name, policy string) (*image.Image, bool, error) {
 	if err == nil {
 		return img, true, nil
 	}
+	for _, cand := range candidates(name) {
+		if img, cerr := image.Get(cand); cerr == nil {
+			return img, true, nil
+		}
+	}
 	if !errors.Is(err, image.ErrNotFound) || policy == "never" {
 		return nil, false, err
 	}
@@ -117,21 +122,35 @@ func shortDigest(d string) string {
 	return d
 }
 
-func PullWith(name string, rep Reporter) (*image.Image, string, bool, error) {
-	ref, err := image.ParseRef(name)
-	if err != nil {
-		return nil, "", false, err
-	}
+func PullWith(name string, rep Reporter) (img *image.Image, digest string, fresh bool, err error) {
 	unlock, err := home.RLock("store")
 	if err != nil {
 		return nil, "", false, err
 	}
 	defer unlock()
+	for _, cand := range candidates(name) {
+		ref, perr := image.ParseRef(cand)
+		if perr != nil {
+			return nil, "", false, perr
+		}
+		for _, c := range clients(ref) {
+			if img, digest, fresh, err = c.pull(ref, rep); err == nil {
+				return img, digest, fresh, nil
+			}
+		}
+	}
+	return nil, "", false, err
+}
 
-	c := New(ref, false)
+func (c *Client) pull(ref image.Ref, rep Reporter) (*image.Image, string, bool, error) {
 	m, digest, err := c.Resolve()
 	if err != nil {
 		return nil, "", false, err
+	}
+	if key := requiredKey(ref); key != "" {
+		if err := c.verify(key, c.top, digest); err != nil {
+			return nil, "", false, err
+		}
 	}
 
 	fresh := false
@@ -181,6 +200,10 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 		size int64
 	)
 	for i, d := range m.Layers {
+		diffID := ""
+		if i < len(cfg.RootFS.DiffIDs) {
+			diffID = cfg.RootFS.DiffIDs[i]
+		}
 		wg.Add(1)
 		go func(d Descriptor, row *progress.Layer) {
 			defer wg.Done()
@@ -190,7 +213,7 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			n, err := c.fetchLayer(d, st, row)
+			n, err := c.fetchLayer(d, diffID, st, row)
 			mu.Lock()
 			defer mu.Unlock()
 			size += n
@@ -214,7 +237,7 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 	for i, d := range m.Layers {
 		img.Layers = append(img.Layers, d.Digest)
 		if i < len(cfg.RootFS.DiffIDs) {
-			image.RememberDiffID(cfg.RootFS.DiffIDs[i], d.Digest)
+			image.RememberPulled(d.Digest, cfg.RootFS.DiffIDs[i], d.Size, c.ref.Registry+"/"+c.ref.Repo, d.MediaType)
 		}
 	}
 	return img, nil
@@ -234,11 +257,16 @@ func (c *counter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *Client) fetchLayer(d Descriptor, st *cas.Store, row *progress.Layer) (int64, error) {
+func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *progress.Layer) (int64, error) {
 	if image.HasLayer(d.Digest) {
 		entries, err := layer.Load(image.LayerPath(d.Digest))
 		row.Exists()
 		return layer.Size(entries), err
+	}
+	if isChunked(d) && diffID != "" {
+		if n, err := c.fetchChunked(d, diffID, st, row); err == nil {
+			return n, nil
+		}
 	}
 
 	body, err := c.Blob(d.Digest)
@@ -253,10 +281,12 @@ func (c *Client) fetchLayer(d Descriptor, st *cas.Store, row *progress.Layer) (i
 	if err != nil {
 		return 0, err
 	}
+	defer r.Close()
 	entries, err := layer.FromTar(r, st)
 	if err != nil {
 		return 0, err
 	}
+	r.Close()
 	if _, err := io.Copy(io.Discard, tee); err != nil {
 		return 0, err
 	}

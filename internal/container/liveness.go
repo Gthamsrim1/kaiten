@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Gthamsrim1/kaiten/internal/home"
 )
 
 func refresh(c *Container) {
@@ -19,11 +21,23 @@ func refresh(c *Container) {
 	if c.State.ShimPid > 0 && Alive(c.State.ShimPid, c.ID) {
 		return
 	}
+	var latest State
+	if home.ReadJSON(Dir(c.ID, "state.json"), &latest) == nil && latest.Status != Running && latest.Status != Paused && latest.Status != Restarting {
+		c.State = latest
+		return
+	}
 	c.State.Status = Exited
 	c.State.ExitCode = 255
 	if c.State.FinishedAt.IsZero() {
 		c.State.FinishedAt = time.Now()
 	}
+	c.State.Error = "the container's supervisor (shim) died"
+	SaveState(c.ID, c.State)
+}
+
+func StoppedByUser(id string) bool {
+	_, err := os.Stat(Dir(id, "stopped"))
+	return err == nil
 }
 
 func Alive(pid int, id string) bool {

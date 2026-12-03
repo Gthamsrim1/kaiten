@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
@@ -20,6 +21,7 @@ func Start(c *container.Container, attach bool) (int, error) {
 		return 0, fmt.Errorf("container %s is already running", c.Name)
 	}
 
+	KillAll(c)
 	if _, err := exec.LookPath("newuidmap"); err != nil {
 		fmt.Fprintln(os.Stderr, "kaiten: warning: newuidmap not found (apt install uidmap); only root is mapped, so images that chown or switch users may fail")
 	}
@@ -36,7 +38,12 @@ func Start(c *container.Container, attach bool) (int, error) {
 	var ready *os.File
 	var err error
 	if c.Config.Pod != "" {
+		if err := ensurePod(c.Config.Pod); err != nil {
+			return 0, fmt.Errorf("pod %s: %w", c.Config.Pod, err)
+		}
 		ready, err = startInPod(cmd, c)
+	} else if id, ok := strings.CutPrefix(c.Config.Network, "container:"); ok {
+		ready, err = startWithNetworkOf(cmd, c, id)
 	} else {
 		ready, err = spawn(cmd, func(pid int) error { return joinScope(c, pid) })
 	}
@@ -73,9 +80,13 @@ func Start(c *container.Container, attach bool) (int, error) {
 	return 0, werr
 }
 
-func InNamespace(args ...string) error {
-	cmd := exec.Command("/proc/self/exe", append([]string{NSCommand}, args...)...)
-	cmd.Stderr = os.Stderr
+func InNamespace(args ...string) error { return Helper(NSCommand, args...) }
+
+func Helper(command string, args ...string) error { return HelperOut(os.Stdout, command, args...) }
+
+func HelperOut(out *os.File, command string, args ...string) error {
+	cmd := exec.Command("/proc/self/exe", append([]string{command}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr
 	ready, err := spawn(cmd, nil)
 	if err != nil {
 		return err
@@ -85,4 +96,37 @@ func InNamespace(args ...string) error {
 		return err
 	}
 	return rerr
+}
+
+func ensurePod(name string) error {
+	if _, err := LoadPod(name); err == nil {
+		return nil
+	}
+	list, _ := container.List()
+	var ports []container.Port
+	shared := false
+	for _, o := range list {
+		if o.Config.Pod == name && o.Config.Network == "pod" {
+			shared = true
+			ports = append(ports, o.Config.Ports...)
+		}
+	}
+	network := ""
+	if _, err := exec.LookPath("pasta"); err == nil && shared {
+		network = "pasta"
+	}
+	_, err := CreatePod(name, ports, network)
+	return err
+}
+
+func startWithNetworkOf(cmd *exec.Cmd, c *container.Container, id string) (*os.File, error) {
+	owner, err := container.Load(id)
+	if err != nil {
+		return nil, fmt.Errorf("network container: %w", err)
+	}
+	if owner.State.Status != container.Running || owner.State.Pid <= 0 {
+		return nil, fmt.Errorf("network container %s is not running", owner.Name)
+	}
+	setgroups, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", owner.State.Pid))
+	return startJoined(cmd, c, owner.State.Pid, string(setgroups) != "deny\n", true)
 }

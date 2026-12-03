@@ -24,9 +24,15 @@ func writeEtcFiles(c *container.Container, rootfs string) error {
 	case "pod":
 		ip = "127.0.0.1"
 	}
+	if strings.HasPrefix(c.Config.Network, "container:") {
+		ip = "127.0.0.1"
+	}
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" + ip + "\t" + c.Config.Hostname + "\n"
 	for _, h := range c.Config.ExtraHosts {
 		if name, addr, ok := strings.Cut(h, ":"); ok {
+			if addr == "host-gateway" {
+				addr = hostGateway(c.Config.Network)
+			}
 			hosts += addr + "\t" + name + "\n"
 		}
 	}
@@ -98,4 +104,21 @@ func hostIP() string {
 	}
 	defer conn.Close()
 	return conn.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+func hostGateway(network string) string {
+	if network == "host" {
+		return "127.0.0.1"
+	}
+	data, _ := os.ReadFile("/proc/net/route")
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) > 2 && f[1] == "00000000" && len(f[2]) == 8 {
+			var b [4]byte
+			if _, err := fmt.Sscanf(f[2], "%02x%02x%02x%02x", &b[3], &b[2], &b[1], &b[0]); err == nil {
+				return net.IP(b[:]).String()
+			}
+		}
+	}
+	return "127.0.0.1"
 }

@@ -21,15 +21,60 @@ type GCResult struct {
 
 func GC() (GCResult, error) {
 	var res GCResult
-	unlock, err := home.Lock("store")
+	st, err := Objects()
 	if err != nil {
 		return res, err
 	}
-	defer unlock()
-
-	images, err := List()
+	marked, used := map[string]bool{}, map[[32]byte]bool{}
+	candidates := map[[32]byte]int64{}
+	unlock, err := home.RLock("store")
 	if err != nil {
 		return res, err
+	}
+	if _, err = markLayers(marked, used); err == nil {
+		err = st.Walk(func(h [32]byte, size int64) error {
+			if !used[h] {
+				candidates[h] = size
+			}
+			return nil
+		})
+	}
+	unlock()
+	if err != nil {
+		return res, err
+	}
+
+	if unlock, err = home.Lock("store"); err != nil {
+		return res, err
+	}
+	defer unlock()
+	keep, err := markLayers(marked, used)
+	if err != nil {
+		return res, err
+	}
+	paths, _ := filepath.Glob(home.Path("layers", "*.layer"))
+	for _, p := range paths {
+		if !keep(p) {
+			if info, err := os.Stat(p); err == nil && os.Remove(p) == nil {
+				res.Freed += info.Size()
+				res.Layers++
+			}
+		}
+	}
+	_, freed := st.RemoveTemp()
+	res.Freed += freed
+	for h := range used {
+		delete(candidates, h)
+	}
+	n, freed := st.Prune(candidates)
+	res.Chunks, res.Freed = n, res.Freed+freed
+	return res, nil
+}
+
+func markLayers(marked map[string]bool, used map[[32]byte]bool) (func(string) bool, error) {
+	images, err := List()
+	if err != nil {
+		return nil, err
 	}
 	usedLayers := map[string]bool{}
 	for _, img := range images {
@@ -37,56 +82,31 @@ func GC() (GCResult, error) {
 			usedLayers[hexOf(d)+".layer"] = true
 		}
 	}
-
 	paths, _ := filepath.Glob(home.Path("layers", "*.layer"))
-
 	usedInodes := map[uint64]bool{}
 	for _, p := range paths {
 		if usedLayers[filepath.Base(p)] {
 			usedInodes[inode(p)] = true
 		}
 	}
-
-	used := map[[32]byte]bool{}
+	keep := func(p string) bool { return usedLayers[filepath.Base(p)] || usedInodes[inode(p)] }
 	for _, p := range paths {
 		name := filepath.Base(p)
-		if !usedLayers[name] && usedInodes[inode(p)] {
-			continue
-		}
-		if !usedLayers[name] {
-			if info, err := os.Stat(p); err == nil {
-				res.Freed += info.Size()
-			}
-			os.Remove(p)
-			res.Layers++
+		if !usedLayers[name] || marked[name] {
 			continue
 		}
 		entries, err := layer.Load(p)
 		if err != nil {
-			return res, err
+			return nil, err
 		}
 		for _, e := range entries {
 			for _, c := range e.Chunks {
 				used[c.Hash] = true
 			}
 		}
+		marked[name] = true
 	}
-
-	st, err := Objects()
-	if err != nil {
-		return res, err
-	}
-	_, freed := st.RemoveTemp()
-	res.Freed += freed
-	err = st.Walk(func(h [32]byte, size int64) error {
-		if !used[h] {
-			res.Chunks++
-			res.Freed += size
-			return st.Remove(h)
-		}
-		return nil
-	})
-	return res, err
+	return keep, nil
 }
 
 func inode(p string) uint64 {
@@ -107,7 +127,14 @@ func Usage() (logical, onDisk int64, err error) {
 			logical += img.Size
 		}
 	}
-	for _, dir := range []string{"objects", "layers", "images"} {
+	st, err := Objects()
+	if err != nil {
+		return 0, 0, err
+	}
+	if onDisk, err = st.Usage(); err != nil {
+		return 0, 0, err
+	}
+	for _, dir := range []string{"layers", "images"} {
 		filepath.Walk(home.Path(dir), func(p string, info os.FileInfo, err error) error {
 			if err == nil && !info.IsDir() && !strings.HasSuffix(p, ".tmp") {
 				onDisk += info.Size()

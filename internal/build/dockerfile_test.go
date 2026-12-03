@@ -8,7 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
 	"testing"
+	"time"
+
+	"github.com/Gthamsrim1/kaiten/internal/project"
 )
 
 const dockerfile = `# syntax=docker/dockerfile:1
@@ -64,13 +68,61 @@ func TestRunMountCache(t *testing.T) {
 	if err != nil || s.Run != "pnpm install" || !reflect.DeepEqual([]string(s.Cache), []string{"/pnpm/store", "/app/.next/cache"}) {
 		t.Errorf("step %+v err %v", s, err)
 	}
-	if s, _ := runStep(`["sh", "-c", "true"]`); s.Run != "sh -c true" || len(s.Cache) != 0 {
+	if s, _ := runStep(`["sh", "-c", "true"]`); shellForm(s.Run) != "sh -c true" || len(s.Cache) != 0 {
 		t.Errorf("plain run %+v", s)
 	}
-	for _, bad := range []string{"--mount=type=secret,id=x cat /run/secrets/x", "--mount=target=/x ls", "--network=none true", "--mount=type=cache ls"} {
+	s, err = runStep("--mount=type=secret,id=npm,required --mount=type=ssh --mount=target=/src,rw --mount=type=tmpfs,target=/t make")
+	want := []project.RunMount{{Type: "secret", ID: "npm", Target: "/run/secrets/npm", Required: true},
+		{Type: "ssh", ID: "default", Target: "/run/buildkit/ssh_agent.0"},
+		{Type: "bind", Source: ".", Target: "/src", Writable: true}, {Type: "tmpfs", Target: "/t"}}
+	if err != nil || !reflect.DeepEqual(s.Mounts, want) {
+		t.Errorf("mounts %+v err %v", s.Mounts, err)
+	}
+	for _, bad := range []string{"--network=none true", "--mount=type=cache ls", "--mount=type=secret ls", "--mount=type=bind ls",
+		"--mount=type=weird,target=/x ls", "--mount=type=bind,from=base,target=/x ls"} {
 		if _, err := runStep(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+func TestDockerfileInstructions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Dockerfile")
+	os.WriteFile(path, []byte(`FROM --platform=$BUILDPLATFORM alpine AS base
+SHELL ["/bin/bash", "-eu", "-c"]
+RUN echo $0
+RUN ["echo", "exec"]
+CMD serve
+VOLUME /data /cache
+VOLUME ["/logs"]
+HEALTHCHECK --interval=5s --retries=2 CMD curl -f http://localhost/
+ADD https://example.com/a.tgz /opt/
+FROM base
+SHELL ["/bin/zsh", "-c"]
+HEALTHCHECK NONE
+ARG TARGETARCH
+RUN echo $TARGETARCH
+`), 0o644)
+	stages, err := ParseDockerfile(path, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := stages[0].Recipe, stages[1].Recipe
+	if !reflect.DeepEqual([]string(a.Steps[0].Shell), []string{"/bin/bash", "-eu", "-c"}) || a.Steps[1].Shell != nil || a.Steps[1].Run != "echo exec" {
+		t.Errorf("shell %+v", a.Steps[:2])
+	}
+	if !reflect.DeepEqual([]string(a.Cmd), []string{"/bin/bash", "-eu", "-c", "serve"}) || !reflect.DeepEqual(a.Volumes, []string{"/data", "/cache", "/logs"}) {
+		t.Errorf("cmd %q volumes %q", a.Cmd, a.Volumes)
+	}
+	if h := a.Health; h == nil || h.Interval != 5*time.Second || h.Retries != 2 || !reflect.DeepEqual(h.Test, []string{"CMD-SHELL", "curl -f http://localhost/"}) {
+		t.Errorf("healthcheck %+v", a.Health)
+	}
+	if !a.Steps[2].Add || b.Health.Test[0] != "NONE" || b.Steps[0].Shell[0] != "/bin/zsh" || b.Steps[0].Run != "echo "+goruntime.GOARCH {
+		t.Errorf("second stage %+v %+v", b.Steps, a.Steps[2])
+	}
+	os.WriteFile(path, []byte("FROM --platform=linux/s390x alpine\n"), 0o644)
+	if _, err := ParseDockerfile(path, nil, ""); err == nil || goruntime.GOARCH == "s390x" {
+		t.Errorf("foreign platform accepted: %v", err)
 	}
 }
 

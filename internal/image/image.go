@@ -19,6 +19,15 @@ type Config struct {
 	WorkingDir   string              `json:",omitempty"`
 	Labels       map[string]string   `json:",omitempty"`
 	StopSignal   string              `json:",omitempty"`
+	Healthcheck  *Healthcheck        `json:",omitempty"`
+}
+
+type Healthcheck struct {
+	Test        []string      `json:",omitempty"`
+	Interval    time.Duration `json:",omitempty"`
+	Timeout     time.Duration `json:",omitempty"`
+	StartPeriod time.Duration `json:",omitempty"`
+	Retries     int           `json:",omitempty"`
 }
 
 type Image struct {
@@ -31,6 +40,8 @@ type Image struct {
 	Size         int64
 	RepoDigests  []string `json:",omitempty"`
 	Intermediate bool     `json:",omitempty"`
+	Author       string   `json:",omitempty"`
+	Comment      string   `json:",omitempty"`
 }
 
 func ShortID(id string) string {

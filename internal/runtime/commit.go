@@ -5,6 +5,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,13 +17,17 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 )
 
-func Commit(c *container.Container, tag string) (string, error) {
+func Commit(c *container.Container, tag string, changes image.Changes) (string, error) {
+	opts, err := json.Marshal(changes)
+	if err != nil {
+		return "", err
+	}
 	if c.State.Status == container.Running {
 		if err := Pause(c); err == nil {
 			defer Unpause(c)
 		}
 	}
-	cmd := exec.Command("/proc/self/exe", NSCommand, "commit", c.ID)
+	cmd := exec.Command("/proc/self/exe", NSCommand, "commit", c.ID, string(opts))
 	cmd.Stderr = os.Stderr
 	var out strings.Builder
 	cmd.Stdout = &out
@@ -44,7 +49,11 @@ func Commit(c *container.Container, tag string) (string, error) {
 	return id, nil
 }
 
-func commitUpper(id string) (string, error) {
+func commitUpper(id, opts string) (string, error) {
+	var changes image.Changes
+	if err := json.Unmarshal([]byte(opts), &changes); err != nil {
+		return "", err
+	}
 	c, err := container.Load(id)
 	if err != nil {
 		return "", err
@@ -76,9 +85,20 @@ func commitUpper(id string) (string, error) {
 
 	cfg := base.Config
 	cfg.Env, cfg.User, cfg.WorkingDir = c.Config.Env, c.Config.User, c.Config.WorkDir
+	for _, line := range changes.Lines {
+		if err := image.ApplyChange(&cfg, line); err != nil {
+			return "", err
+		}
+	}
 	img, err := image.NewLocal(base, [][]layer.Entry{entries}, cfg)
 	if err != nil {
 		return "", err
+	}
+	if changes.Author != "" || changes.Comment != "" {
+		img.Author, img.Comment = changes.Author, changes.Comment
+		if err := image.Save(img); err != nil {
+			return "", err
+		}
 	}
 	fmt.Println(img.ID)
 	return img.ID, nil

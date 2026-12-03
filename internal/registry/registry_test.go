@@ -200,7 +200,7 @@ func TestAuthFailures(t *testing.T) {
 	if _, err := Pull(f.host()+"/private:1", io.Discard); err == nil || !strings.Contains(err.Error(), "kaiten login") {
 		t.Errorf("basic auth without login: %v", err)
 	}
-	if err := SaveCredentials(f.host(), "u", "p"); err != nil {
+	if _, err := SaveCredentials(f.host(), "u", "p"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Pull(f.host()+"/private:1", io.Discard); err != nil {

@@ -29,9 +29,22 @@ func (b *Builder) buildDockerfile(name string, r *project.Recipe) (*image.Image,
 	}
 	row.Finish(progress.Done, "")
 	last := stages[len(stages)-1]
-	for _, s := range stages[:len(stages)-1] {
-		s.Recipe.Context = r.Context
-		b.setRecipe(s.Name, s.Recipe)
+	if b.Target != "" {
+		last = nil
+		for _, s := range stages {
+			if s.Name == "@"+name+"/"+b.Target {
+				last = s
+			}
+		}
+		if last == nil {
+			return nil, fmt.Errorf("target stage %q not found in %s", b.Target, filepath.Base(path))
+		}
+	}
+	for _, s := range stages {
+		if s != last {
+			s.Recipe.Context = r.Context
+			b.setRecipe(s.Name, s.Recipe)
+		}
 	}
 	last.Recipe.Context, last.Recipe.Tag = r.Context, r.Tag
 	b.setRecipe(name, last.Recipe)
@@ -50,9 +63,10 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]string{}
+	args := platformArgs()
 	var stages []*Stage
 	var cur *project.Recipe
+	var shell []string
 	names := map[string]string{}
 
 	subst := func(s string) string {
@@ -77,12 +91,18 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			k, v, hasDefault := strings.Cut(rest, "=")
 			if bv, ok := buildArgs[k]; ok {
 				v = bv
+			} else if pre, ok := args[k]; ok && !hasDefault {
+				v = pre
 			} else if !hasDefault {
 				v = os.Getenv(k)
 			}
 			args[k] = strings.Trim(v, `"`)
 		case "FROM":
-			fields := strings.Fields(subst(rest))
+			fields, err := fromFlags(strings.Fields(subst(rest)))
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, n+1, err)
+			}
+			shell = nil
 			from := fields[0]
 			if key, ok := names[from]; ok {
 				from = key
@@ -100,6 +120,10 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			if err != nil {
 				return nil, fmt.Errorf("%s:%d: %w", path, n+1, err)
 			}
+			if jsonArray(step.Run) == nil {
+				step.Shell = shell
+			}
+			step.Run = shellForm(step.Run)
 			cur.Steps = append(cur.Steps, step)
 		case "COPY", "ADD":
 			spec := subst(rest)
@@ -109,7 +133,7 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			for name, key := range names {
 				spec = strings.ReplaceAll(spec, "--from="+name+" ", "--from="+key+" ")
 			}
-			cur.Steps = append(cur.Steps, project.Step{Copy: spec})
+			cur.Steps = append(cur.Steps, project.Step{Copy: spec, Add: instr == "ADD"})
 		case "ENV":
 			cur.Steps = append(cur.Steps, project.Step{Env: parseEnv(subst(rest))})
 		case "WORKDIR":
@@ -117,9 +141,25 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 		case "USER":
 			cur.Steps = append(cur.Steps, project.Step{User: subst(rest)})
 		case "CMD":
-			cur.Cmd = execForm(rest)
+			cur.Cmd = withShell(shell, rest)
 		case "ENTRYPOINT":
-			cur.Entrypoint = execForm(rest)
+			cur.Entrypoint = withShell(shell, rest)
+		case "SHELL":
+			if shell = jsonArray(rest); len(shell) == 0 {
+				return nil, fmt.Errorf("%s:%d: SHELL needs a JSON array, e.g. [\"/bin/bash\", \"-c\"]", path, n+1)
+			}
+		case "VOLUME":
+			vols := jsonArray(subst(rest))
+			if vols == nil {
+				vols = strings.Fields(subst(rest))
+			}
+			cur.Volumes = append(cur.Volumes, vols...)
+		case "HEALTHCHECK":
+			h, err := parseHealthcheck(rest)
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, n+1, err)
+			}
+			cur.Health = h
 		case "EXPOSE":
 			cur.Expose = append(cur.Expose, strings.Fields(subst(rest))...)
 		case "LABEL":
@@ -168,13 +208,6 @@ func jsonArray(s string) []string {
 	return nil
 }
 
-func execForm(s string) []string {
-	if words := jsonArray(s); words != nil {
-		return words
-	}
-	return []string{"/bin/sh", "-c", s}
-}
-
 func runStep(rest string) (project.Step, error) {
 	var step project.Step
 	for strings.HasPrefix(rest, "--") {
@@ -184,21 +217,17 @@ func runStep(rest string) (project.Step, error) {
 		if name != "mount" {
 			return step, fmt.Errorf("RUN --%s is not supported", name)
 		}
-		opts := map[string]string{"type": "bind"}
-		for _, kv := range strings.Split(value, ",") {
-			k, v, _ := strings.Cut(kv, "=")
-			opts[k] = v
+		m, err := runMount(value)
+		if err != nil {
+			return step, err
 		}
-		target := opts["target"] + opts["dst"] + opts["destination"]
-		if opts["type"] != "cache" {
-			return step, fmt.Errorf("RUN --mount=type=%s is not supported, only type=cache", opts["type"])
+		if m.Type == "cache" {
+			step.Cache = append(step.Cache, m.Target)
+		} else {
+			step.Mounts = append(step.Mounts, m)
 		}
-		if target == "" {
-			return step, fmt.Errorf("RUN --mount=type=cache needs a target")
-		}
-		step.Cache = append(step.Cache, target)
 	}
-	step.Run = shellForm(rest)
+	step.Run = rest
 	return step, nil
 }
 

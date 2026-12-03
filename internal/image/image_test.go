@@ -194,7 +194,7 @@ func TestSaveLoadArchive(t *testing.T) {
 	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
 		members[h.Name] = true
 	}
-	if !members["manifest.json"] || len(members) != 4 {
+	if !members["manifest.json"] || !members["index.json"] || !members["oci-layout"] || len(members) != 7 {
 		t.Errorf("archive members %v", members)
 	}
 
@@ -274,10 +274,11 @@ func TestBlobIndex(t *testing.T) {
 	}
 
 	blob := "sha256:" + strings.Repeat("c", 64)
-	RememberBlob(d, &Tarball{DiffID: "sha256:" + strings.Repeat("d", 64), Digest: blob, Size: 77})
-	diffID, got, size, ok := PushedBlob(d)
-	if !ok || got != blob || size != 77 || diffID != "sha256:"+strings.Repeat("d", 64) {
-		t.Errorf("pushed blob %s %s %d %v", diffID, got, size, ok)
+	RememberBlob(d, &Tarball{DiffID: "sha256:" + strings.Repeat("d", 64), Digest: blob, Size: 77}, "reg.example/app")
+	b, ok := PushedBlob(d)
+	diffID := b.DiffID
+	if !ok || b.Digest != blob || b.Size != 77 || diffID != "sha256:"+strings.Repeat("d", 64) || b.Source != "reg.example/app" {
+		t.Errorf("pushed blob %+v %v", b, ok)
 	}
 	if !HasLayer(blob) {
 		t.Error("pushed blob digest is not an alias of the layer")
@@ -312,4 +313,33 @@ func countFiles(t *testing.T, dir string) int {
 		return nil
 	})
 	return n
+}
+
+func TestLoadOCIOnlyArchive(t *testing.T) {
+	setup(t)
+	img, _ := NewLocal(nil, [][]layer.Entry{files(t, map[string]string{"a": "oci"})}, Config{Cmd: []string{"cat", "/a"}})
+	Tag("ocionly:2", img.ID)
+	var buf bytes.Buffer
+	if err := SaveArchive(&buf, []string{"ocionly:2"}); err != nil {
+		t.Fatal(err)
+	}
+	var stripped bytes.Buffer
+	tr, tw := tar.NewReader(&buf), tar.NewWriter(&stripped)
+	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
+		if h.Name != "manifest.json" {
+			tw.WriteHeader(h)
+			io.Copy(tw, tr)
+		}
+	}
+	tw.Close()
+
+	t.Setenv("KAITEN_ROOT", t.TempDir())
+	imgs, err := LoadArchive(tempFile(t, stripped.Bytes()))
+	if err != nil || len(imgs) != 1 {
+		t.Fatalf("load OCI-only archive: %v", err)
+	}
+	got, err := Get("ocionly:2")
+	if err != nil || got.ID != img.ID {
+		t.Errorf("loaded %v, want the same image %s", err, img.ID)
+	}
 }

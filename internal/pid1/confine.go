@@ -19,6 +19,13 @@ func confine(cfg container.Config) error {
 	if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("close_range: %w", err)
 	}
+	for _, u := range cfg.Ulimits {
+		res, _ := container.RlimitResource(u.Name)
+		lim := unix.Rlimit{Cur: uint64(u.Soft), Max: uint64(u.Hard)}
+		if err := unix.Setrlimit(res, &lim); err != nil {
+			return fmt.Errorf("ulimit %s=%d:%d: %w (a rootless container cannot raise a limit above the host's hard limit)", u.Name, u.Soft, u.Hard, err)
+		}
+	}
 	if cfg.NoNewPrivileges {
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 			return err

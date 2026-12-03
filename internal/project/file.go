@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/image"
 	"gopkg.in/yaml.v3"
 )
 
@@ -26,20 +28,22 @@ type File struct {
 }
 
 type Recipe struct {
-	From       string            `yaml:"from"`
-	Dockerfile string            `yaml:"dockerfile"`
-	Context    string            `yaml:"context"`
-	Tag        string            `yaml:"tag"`
-	Args       map[string]string `yaml:"args"`
-	Env        map[string]string `yaml:"env"`
-	Workdir    string            `yaml:"workdir"`
-	User       string            `yaml:"user"`
-	Steps      []Step            `yaml:"steps"`
-	Cmd        Strings           `yaml:"cmd"`
-	Entrypoint Strings           `yaml:"entrypoint"`
-	Expose     []string          `yaml:"expose"`
-	Labels     map[string]string `yaml:"labels"`
-	StopSignal string            `yaml:"stop_signal"`
+	From       string             `yaml:"from"`
+	Dockerfile string             `yaml:"dockerfile"`
+	Context    string             `yaml:"context"`
+	Tag        string             `yaml:"tag"`
+	Args       map[string]string  `yaml:"args"`
+	Env        map[string]string  `yaml:"env"`
+	Workdir    string             `yaml:"workdir"`
+	User       string             `yaml:"user"`
+	Steps      []Step             `yaml:"steps"`
+	Cmd        Strings            `yaml:"cmd"`
+	Entrypoint Strings            `yaml:"entrypoint"`
+	Expose     []string           `yaml:"expose"`
+	Labels     map[string]string  `yaml:"labels"`
+	StopSignal string             `yaml:"stop_signal"`
+	Volumes    []string           `yaml:"volumes"`
+	Health     *image.Healthcheck `yaml:"-"`
 }
 
 type Step struct {
@@ -49,6 +53,18 @@ type Step struct {
 	Env     map[string]string `yaml:"env"`
 	Workdir string            `yaml:"workdir"`
 	User    string            `yaml:"user"`
+	Shell   Strings           `yaml:"shell"`
+	Mounts  []RunMount        `yaml:"-"`
+	Add     bool              `yaml:"-"`
+}
+
+type RunMount struct {
+	Type     string
+	ID       string
+	Source   string
+	Target   string
+	Required bool
+	Writable bool
 }
 
 type Service struct {
@@ -69,6 +85,7 @@ type Service struct {
 	CPUs       float64           `yaml:"cpus"`
 	ReadOnly   bool              `yaml:"read_only"`
 	Init       bool              `yaml:"init"`
+	Networks   Networks          `yaml:"networks"`
 }
 
 type Check struct {
@@ -128,12 +145,17 @@ func Load(path string) (*File, error) {
 	}
 	f.Dir = dir
 	if f.Name == "" {
-		f.Name = sanitize(filepath.Base(dir))
+		f.Name = projectSlug(dir)
 	}
 	return &f, f.validate()
 }
 
+var projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+
 func (f *File) validate() error {
+	if !projectName.MatchString(f.Name) {
+		return fmt.Errorf("invalid project name %q: use lowercase letters, digits, '_', '.' and '-', starting with a letter or digit", f.Name)
+	}
 	for name, s := range f.Services {
 		if s.Image == "" {
 			return fmt.Errorf("service %s: image is required", name)
@@ -143,6 +165,14 @@ func (f *File) validate() error {
 		}
 		if s.Ready.Interval < 0 || s.Ready.Timeout < 0 || s.Ready.Retries < 0 || s.Ready.StartPeriod < 0 || s.Ready.StartInterval < 0 {
 			return fmt.Errorf("service %s: ready: timings and retries cannot be negative", name)
+		}
+		for _, v := range s.Volumes {
+			src, _, _ := strings.Cut(v, ":")
+			if !container.IsBindSource(src) {
+				if err := container.CheckVolumeName(src); err != nil {
+					return fmt.Errorf("service %s: %w", name, err)
+				}
+			}
 		}
 		for _, dep := range s.After {
 			if f.Services[dep] == nil {
@@ -236,6 +266,13 @@ func dotEnv(path string) map[string]string {
 func sanitize(s string) string {
 	s = strings.ToLower(s)
 	return regexp.MustCompile(`[^a-z0-9_.-]+`).ReplaceAllString(s, "-")
+}
+
+func projectSlug(dir string) string {
+	if s := strings.TrimLeft(sanitize(filepath.Base(dir)), "-_."); s != "" {
+		return s
+	}
+	return "project"
 }
 
 func Split(line string) []string {

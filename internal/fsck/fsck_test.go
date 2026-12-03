@@ -95,3 +95,15 @@ func TestUnreadableMetadata(t *testing.T) {
 		t.Fatalf("after repair: %+v, %v", res, err)
 	}
 }
+
+func TestSampleChecksAFraction(t *testing.T) {
+	setup(t)
+	full, err := Run(false)
+	if err != nil || full.Chunks != full.Total {
+		t.Fatalf("full run = %+v, %v", full, err)
+	}
+	res, err := Sample(false, 0.000001)
+	if err != nil || res.Total != full.Total || res.Chunks >= res.Total || !res.OK() {
+		t.Fatalf("sample = %+v, %v", res, err)
+	}
+}
