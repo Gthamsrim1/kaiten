@@ -174,6 +174,9 @@ func copyFromContext(ctx string, srcs []string, dst string, toDir bool) ([]layer
 }
 
 func inContext(ctx, p string) error {
+	if filepath.Clean(p) == filepath.Clean(ctx) {
+		return nil
+	}
 	root, err := filepath.EvalSymlinks(ctx)
 	if err != nil {
 		return err
