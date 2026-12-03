@@ -295,4 +295,15 @@ func TestCopyStaysInsideTheContext(t *testing.T) {
 	if n := layer.Lookup(tree, "x"); n == nil || n.Entry.Kind != layer.Symlink {
 		t.Error("a symlink source was not copied as a symlink")
 	}
+	for _, src := range []string{".", "./"} {
+		recipes = map[string]*project.Recipe{"x": {From: "scratch", Steps: []project.Step{{Copy: src + " /app"}}}}
+		img, err = builder(t, dir, recipes).Build("x")
+		if err != nil {
+			t.Fatalf("COPY %s: %v", src, err)
+		}
+		tree, _ = image.Tree(img)
+		if n := layer.Lookup(tree, "app/escape"); n == nil || n.Entry.Kind != layer.Symlink {
+			t.Errorf("COPY %s did not keep the outward link as a symlink", src)
+		}
+	}
 }
