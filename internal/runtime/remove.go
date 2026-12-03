@@ -47,8 +47,8 @@ func NSMain(args []string) error {
 	switch {
 	case len(args) == 2 && args[0] == "rm":
 		err = RemoveTree(args[1])
-	case len(args) == 2 && args[0] == "commit":
-		_, err = commitUpper(args[1])
+	case len(args) == 3 && args[0] == "commit":
+		_, err = commitUpper(args[1], args[2])
 	default:
 		err = fmt.Errorf("unknown namespace operation %q", args)
 	}

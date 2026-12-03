@@ -5,6 +5,7 @@
 package stack
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -25,6 +26,11 @@ import (
 )
 
 func (s *Stack) Up(noCache bool) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	order, err := s.File.Order()
 	if err != nil {
 		return err
@@ -61,7 +67,11 @@ func (s *Stack) Up(noCache bool) error {
 	} else if _, err := runtime.LoadPod(s.File.Name); err != nil {
 		row := board.Add("pod", "")
 		row.Start("creating")
-		if _, err := runtime.CreatePod(s.File.Name, ports, "pasta"); err != nil {
+		podNet, podPorts := "pasta", ports
+		if s.networked() {
+			podNet, podPorts = "", nil
+		}
+		if _, err := runtime.CreatePod(s.File.Name, podPorts, podNet); err != nil {
 			row.Finish(progress.Failed, "failed")
 			board.Done(false, "could not create the pod for "+s.File.Name)
 			board.Stop()
@@ -69,7 +79,9 @@ func (s *Stack) Up(noCache bool) error {
 		}
 		row.Info(s.File.Name)
 		row.Finish(progress.Done, "created")
-	} else if p, err := runtime.LoadPod(s.File.Name); err == nil {
+	} else if p, err := runtime.LoadPod(s.File.Name); err == nil && s.networked() {
+		runtime.StopPodNetwork(p)
+	} else if err == nil {
 		why, err := runtime.RepairPod(p, ports)
 		if err != nil {
 			board.Add("pod", "").Finish(progress.Failed, "failed")
@@ -89,15 +101,32 @@ func (s *Stack) Up(noCache bool) error {
 	for _, name := range order {
 		rows[name] = board.Add(name, "")
 	}
+	levels, err := s.levels()
+	if err != nil {
+		return err
+	}
 	existing := s.Containers()
-	for _, name := range order {
-		if err := s.upService(name, images[name], network, existing[name], rows[name]); err != nil {
-			rows[name].Finish(progress.Failed, "failed")
-			board.Done(false, s.File.Name+" did not come up: "+err.Error())
+	var mu sync.Mutex
+	state := map[string]string{}
+	for _, level := range levels {
+		err := eachParallel(level, func(name string) error {
+			err := s.upService(name, images[name], network, existing[name], rows[name])
+			mu.Lock()
+			defer mu.Unlock()
+			state[name] = "up"
+			if err != nil {
+				state[name] = "failed"
+				rows[name].Finish(progress.Failed, "failed")
+			}
+			return err
+		})
+		if err != nil {
+			board.Done(false, s.File.Name+" did not come up: "+err.Error(), upSummary(levels, state)...)
 			board.Stop()
 			return err
 		}
 	}
+	s.handleOrphans(board)
 	board.Done(true, fmt.Sprintf("%s is up · %d services · %s", s.File.Name, len(order), progress.Seconds(time.Since(start))), s.endpoints(order)...)
 	board.Stop()
 	return nil
@@ -178,19 +207,30 @@ func (s *Stack) pullMissing(order []string) error {
 		}
 		board.Done(true, summary, extra...)
 	}()
+	rows := map[string]*progress.Row{}
 	for _, name := range missing {
-		row := board.Add(name, "")
-		row.Info(s.File.Services[name].Image)
+		rows[name] = board.Add(name, "")
+		rows[name].Info(s.File.Services[name].Image)
+		rows[name].Status("waiting")
+	}
+	sem := make(chan struct{}, 3)
+	err := eachParallel(missing, func(name string) error {
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		row := rows[name]
 		row.Start("pulling")
 		if _, _, _, err := registry.PullWith(s.File.Services[name].Image, progress.NestedPull(board)); err != nil {
 			row.Finish(progress.Failed, "failed")
-			failed = true
-			board.Done(false, "could not pull "+s.File.Services[name].Image)
 			return fmt.Errorf("service %s: %w", name, err)
 		}
 		row.Finish(progress.Done, "pulled")
+		return nil
+	})
+	if err != nil {
+		failed = true
+		board.Done(false, "could not pull every image of "+s.File.Name)
 	}
-	return nil
+	return err
 }
 
 func (s *Stack) createVolumes(board *progress.Board, order []string) {
@@ -200,10 +240,10 @@ func (s *Stack) createVolumes(board *progress.Board, order []string) {
 			if strings.HasPrefix(src, "/") {
 				continue
 			}
-			if _, err := os.Stat(container.VolumeDir(src)); err == nil {
+			created, err := container.CreateVolume(src, map[string]string{container.LabelProject: s.File.Name})
+			if err != nil || !created {
 				continue
 			}
-			os.MkdirAll(container.VolumeDir(src), 0o755)
 			v := board.Add("volume", "")
 			v.Info(strings.TrimPrefix(src, s.File.Name+"_"))
 			v.Finish(progress.Done, "created")
@@ -263,49 +303,60 @@ func (s *Stack) Stop() {
 		board.Done(true, fmt.Sprintf("%s stopped · %s", s.File.Name, progress.Seconds(time.Since(start))))
 		board.Stop()
 	}()
-	var wg sync.WaitGroup
-	for _, c := range s.sorted() {
-		row := board.Add(c.Config.Labels[labelService], "")
-		row.Start("stopping")
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
-			row.Finish(progress.Done, "stopped")
-		}()
+	for _, group := range s.stopGroups() {
+		var wg sync.WaitGroup
+		for _, c := range group {
+			row := board.Add(c.Config.Labels[labelService], "")
+			row.Start("stopping")
+			wg.Go(func() {
+				runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
+				row.Finish(progress.Done, "stopped")
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 }
 
 func (s *Stack) Down(volumes bool) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	board := progress.New(s.Out, progress.Compose, "down "+s.File.Name)
 	start := time.Now()
+	var mu sync.Mutex
 	removed := 0
-	var wg sync.WaitGroup
-	errs := make(chan error, len(s.Containers()))
-	for _, c := range s.sorted() {
-		removed++
-		row := board.Add(c.Config.Labels[labelService], "")
-		row.Start("stopping")
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	var failures []error
+	for _, group := range s.stopGroups() {
+		rows := map[string]*progress.Row{}
+		ids := make([]string, len(group))
+		for i, c := range group {
+			ids[i] = c.ID
+			rows[c.ID] = board.Add(c.Config.Labels[labelService], "")
+			rows[c.ID].Start("stopping")
+		}
+		byID := map[string]*container.Container{}
+		for _, c := range group {
+			byID[c.ID] = c
+		}
+		eachParallel(ids, func(id string) error {
+			c, row := byID[id], rows[id]
 			runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
 			row.Status("removing")
-			if err := runtime.Remove(container.Dir(c.ID)); err != nil {
+			runtime.KillAll(c)
+			err := runtime.Remove(container.Dir(c.ID))
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
 				row.Finish(progress.Failed, "failed")
-				errs <- err
-				return
+				failures = append(failures, fmt.Errorf("%s: %w", c.Name, err))
+				return err
 			}
+			removed++
 			row.Finish(progress.Done, "removed")
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	if err := <-errs; err != nil {
-		board.Done(false, "could not remove every container of "+s.File.Name)
-		board.Stop()
-		return err
+			return nil
+		})
 	}
 	if _, err := runtime.LoadPod(s.File.Name); err == nil {
 		row := board.Add("pod", "")
@@ -313,6 +364,8 @@ func (s *Stack) Down(volumes bool) error {
 		row.Start("removing")
 		runtime.RemovePod(s.File.Name)
 		row.Finish(progress.Done, "removed")
+	} else {
+		runtime.RemovePod(s.File.Name)
 	}
 	if volumes {
 		seen := map[string]bool{}
@@ -334,30 +387,55 @@ func (s *Stack) Down(volumes bool) error {
 			}
 		}
 	}
+	if len(failures) > 0 {
+		board.Done(false, fmt.Sprintf("could not remove %d of the containers of %s", len(failures), s.File.Name))
+		board.Stop()
+		return errors.Join(failures...)
+	}
 	board.Done(true, fmt.Sprintf("%s is down · %d containers removed · %s", s.File.Name, removed, progress.Seconds(time.Since(start))))
 	board.Stop()
 	return nil
 }
 
-func (s *Stack) sorted() []*container.Container {
-	order, _ := s.File.Order()
+func (s *Stack) stopGroups() [][]*container.Container {
 	all := s.Containers()
-	var out []*container.Container
-	for i := len(order) - 1; i >= 0; i-- {
-		if c := all[order[i]]; c != nil {
-			out = append(out, c)
-			delete(all, order[i])
+	var out [][]*container.Container
+	var orphans []*container.Container
+	for svc, c := range all {
+		if s.File.Services[svc] == nil {
+			orphans = append(orphans, c)
 		}
 	}
-	for _, c := range all {
-		out = append(out, c)
+	if len(orphans) > 0 {
+		out = append(out, orphans)
+	}
+	levels, err := s.levels()
+	if err != nil {
+		var rest []*container.Container
+		for svc, c := range all {
+			if s.File.Services[svc] != nil {
+				rest = append(rest, c)
+			}
+		}
+		return append(out, rest)
+	}
+	for i := len(levels) - 1; i >= 0; i-- {
+		var group []*container.Container
+		for _, n := range levels[i] {
+			if c := all[n]; c != nil {
+				group = append(group, c)
+			}
+		}
+		if len(group) > 0 {
+			out = append(out, group)
+		}
 	}
 	return out
 }
 
 func (s *Stack) volumeSpec(v string) string {
 	src, rest, _ := strings.Cut(v, ":")
-	if strings.HasPrefix(src, "/") || strings.HasPrefix(src, ".") || strings.HasPrefix(src, "~") {
+	if container.IsBindSource(src) {
 		return s.path(src) + ":" + rest
 	}
 	return s.File.Name + "_" + src + ":" + rest

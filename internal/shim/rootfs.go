@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func MountRootfs(c *container.Container, full bool) (string, error) { return mountRootfs(c, full) }
+
 func mountRootfs(c *container.Container, full bool) (string, error) {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return "", fmt.Errorf("make mounts private: %w", err)
@@ -95,6 +97,31 @@ func mountDev(rootfs string, full bool) error {
 	} {
 		if err := os.Symlink(target, filepath.Join(dev, name)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func mountDevices(rootfs string, devices []container.Device) error {
+	for _, d := range devices {
+		info, err := os.Stat(d.Host)
+		if err != nil {
+			return fmt.Errorf("device %s: %w", d.Host, err)
+		}
+		target := filepath.Join(rootfs, filepath.Clean("/"+d.Path))
+		if info.IsDir() {
+			err = os.MkdirAll(target, 0o755)
+		} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+			err = os.WriteFile(target, nil, 0o666)
+		}
+		if err != nil {
+			return fmt.Errorf("device %s: %w", d.Path, err)
+		}
+		if err := unix.Mount(d.Host, target, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return fmt.Errorf("device %s: %w", d.Host, err)
+		}
+		if d.ReadOnly {
+			unix.Mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, "")
 		}
 	}
 	return nil

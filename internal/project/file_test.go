@@ -74,6 +74,10 @@ func TestValidate(t *testing.T) {
 		"services: {a: {}}",
 		"images: {a: {}}",
 		"services: {a: {image: x, typo: 1}}",
+		"services: {a: {image: x, volumes: [\"x/../../..:/data\"]}}",
+		"services: {a: {image: x, volumes: [\"a/b:/data\"]}}",
+		"name: ../../x\nservices: {a: {image: x, volumes: [\"data:/data\"]}}",
+		"name: Shop\nservices: {a: {image: x}}",
 	} {
 		dir := t.TempDir()
 		os.WriteFile(filepath.Join(dir, "kaiten.yml"), []byte(bad), 0o644)

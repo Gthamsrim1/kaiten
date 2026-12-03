@@ -12,26 +12,28 @@ import (
 	"sync"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/logfile"
 	"github.com/Gthamsrim1/kaiten/internal/pty"
 )
 
 type stdio struct {
-	log    *os.File
+	log    *logfile.Writer
 	master *os.File
 	slave  *os.File
 	wg     sync.WaitGroup
 }
 
 func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cmd) (*stdio, error) {
-	log, err := os.OpenFile(container.Dir(c.ID, "container.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	log, err := logfile.Open(container.Dir(c.ID, "container.log"), c.Config.LogMaxSize, c.Config.LogMaxFiles)
 	if err != nil {
 		return nil, err
 	}
 	s := &stdio{log: log}
+	stdout, stderr := log.Stream("stdout"), log.Stream("stderr")
 
-	var out io.Writer = log
+	var out io.Writer = stdout
 	if attached {
-		out = io.MultiWriter(os.Stdout, log)
+		out = io.MultiWriter(os.Stdout, stdout)
 	}
 
 	if c.Config.Tty {
@@ -65,10 +67,10 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 		cmd.Stdin = os.Stdin
 	}
 	if attached {
-		cmd.Stdout = io.MultiWriter(os.Stdout, log)
-		cmd.Stderr = io.MultiWriter(os.Stderr, log)
+		cmd.Stdout = io.MultiWriter(os.Stdout, stdout)
+		cmd.Stderr = io.MultiWriter(os.Stderr, stderr)
 	} else {
-		cmd.Stdout, cmd.Stderr = log, log
+		cmd.Stdout, cmd.Stderr = stdout, stderr
 	}
 	return s, nil
 }

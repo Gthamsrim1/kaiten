@@ -7,6 +7,7 @@ URL:            https://github.com/Gthamsrim1/kaiten
 Source0:        %{url}/releases/download/v%{version}/kaiten-%{version}.tar.gz
 
 BuildRequires:  golang >= 1.26
+BuildRequires:  systemd-rpm-macros
 Requires:       shadow-utils
 Requires:       passt
 Requires:       util-linux
@@ -28,11 +29,13 @@ go build -ldflags "-s -w -X main.version=%{version}" -o kaiten ./cmd/kaiten
 
 %install
 install -Dm755 kaiten %{buildroot}%{_bindir}/kaiten
+install -Dm644 packaging/systemd/kaiten-boot.service %{buildroot}%{_userunitdir}/kaiten-boot.service
 
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/kaiten
+%{_userunitdir}/kaiten-boot.service
 
 %changelog
 * Wed Dec 02 2026 Gautham Sriram <Gthamsrim1@users.noreply.github.com> - 0.0.0-1

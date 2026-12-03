@@ -58,7 +58,7 @@ func Main(id string) error {
 			return err
 		}
 	}
-	if cfg.Network != "host" && cfg.Network != "pod" {
+	if cfg.OwnNetwork() {
 		LoopbackUp()
 	}
 

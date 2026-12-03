@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,11 +29,22 @@ type fakeRegistry struct {
 	pass      string
 	gets      map[string]int
 	uploads   int
+	strict    bool
+	published map[string]bool
+	repos     map[string]map[string]bool
+	pending   map[string][]byte
+	mounts    int
+	patches   int
+	cutAfter  int
+	ranges    int
+	ranged    int
+	full      int
 }
 
 func newFake(t *testing.T, auth string) *fakeRegistry {
 	f := &fakeRegistry{t: t, blobs: map[string][]byte{}, manifests: map[string][]byte{},
-		types: map[string]string{}, auth: auth, user: "u", pass: "p", gets: map[string]int{}}
+		types: map[string]string{}, auth: auth, user: "u", pass: "p", gets: map[string]int{},
+		published: map[string]bool{}, repos: map[string]map[string]bool{}, pending: map[string][]byte{}}
 	f.srv = httptest.NewServer(f)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -50,7 +62,20 @@ func (f *fakeRegistry) addBlob(b []byte) string {
 	defer f.mu.Unlock()
 	d := sha(b)
 	f.blobs[d] = b
+	f.published[d] = true
 	return d
+}
+
+func (f *fakeRegistry) visible(repo, d string) bool {
+	_, ok := f.blobs[d]
+	return ok && (!f.strict || f.published[d] || f.repos[repo][d])
+}
+
+func (f *fakeRegistry) own(repo, d string) {
+	if f.repos[repo] == nil {
+		f.repos[repo] = map[string]bool{}
+	}
+	f.repos[repo][d] = true
 }
 
 func (f *fakeRegistry) addManifest(ref, mediaType string, body []byte) string {
@@ -106,26 +131,71 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", f.types[parts[n-1]])
 		w.Write(body)
+	case parts[n-2] == "blobs" && parts[n-1] == "uploads" && r.URL.Query().Get("mount") != "":
+		repo, d := strings.Join(parts[:n-2], "/"), r.URL.Query().Get("mount")
+		if from := r.URL.Query().Get("from"); f.repos[from][d] {
+			f.own(repo, d)
+			f.mounts++
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		f.uploads++
+		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%d?state=x", repo, f.uploads))
+		w.WriteHeader(http.StatusAccepted)
 	case parts[n-2] == "blobs" && parts[n-1] == "uploads":
 		f.uploads++
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%d?state=x", strings.Join(parts[:n-2], "/"), f.uploads))
 		w.WriteHeader(http.StatusAccepted)
+	case parts[n-3] == "blobs" && parts[n-2] == "uploads" && r.Method == "DELETE":
+		delete(f.pending, parts[n-1])
+		w.WriteHeader(http.StatusNoContent)
+	case parts[n-3] == "blobs" && parts[n-2] == "uploads" && r.Method == "PATCH":
+		chunk, _ := io.ReadAll(r.Body)
+		if want := fmt.Sprintf("%d-%d", len(f.pending[parts[n-1]]), len(f.pending[parts[n-1]])+len(chunk)-1); r.Header.Get("Content-Range") != want {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		f.pending[parts[n-1]] = append(f.pending[parts[n-1]], chunk...)
+		f.patches++
+		w.Header().Set("Location", r.URL.Path+"?state=x")
+		w.WriteHeader(http.StatusAccepted)
 	case parts[n-3] == "blobs" && parts[n-2] == "uploads":
-		body, _ := io.ReadAll(r.Body)
+		rest, _ := io.ReadAll(r.Body)
+		body := append(f.pending[parts[n-1]], rest...)
+		delete(f.pending, parts[n-1])
 		if want := r.URL.Query().Get("digest"); sha(body) != want || r.URL.Query().Get("state") != "x" {
 			http.Error(w, "digest mismatch", http.StatusBadRequest)
 			return
 		}
 		f.blobs[sha(body)] = body
+		f.own(strings.Join(parts[:n-3], "/"), sha(body))
 		w.WriteHeader(http.StatusCreated)
 	case parts[n-2] == "blobs":
-		body, ok := f.blobs[parts[n-1]]
-		if !ok {
+		body := f.blobs[parts[n-1]]
+		if !f.visible(strings.Join(parts[:n-2], "/"), parts[n-1]) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		if r.Method == "GET" {
 			f.gets[parts[n-1]]++
+			if rng, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes="); ok {
+				from, to := 0, len(body)-1
+				fmt.Sscanf(rng, "%d-%d", &from, &to)
+				f.ranges++
+				f.ranged += to + 1 - from
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(body)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(body[from : to+1])
+				return
+			}
+			if f.cutAfter > 0 && len(body) > f.cutAfter && body[0] == 0x1f {
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				w.Write(body[:f.cutAfter])
+				w.(http.Flusher).Flush()
+				f.cutAfter = 0
+				panic(http.ErrAbortHandler)
+			}
+			f.full++
 			w.Write(body)
 		}
 	default:

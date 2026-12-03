@@ -120,7 +120,11 @@ func (s *Store) PutHashed(h [32]byte, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), p)
+	if err := os.Rename(tmp.Name(), p); err != nil {
+		return err
+	}
+	s.addUsage(int64(len(enc)))
+	return nil
 }
 
 func (s *Store) ReadAt(h [32]byte, size uint32, off int64, dst []byte) (int, error) {
@@ -329,9 +333,13 @@ func (s *Store) Walk(fn func(h [32]byte, size int64) error) error {
 }
 
 func (s *Store) Remove(h [32]byte) error {
+	info, statErr := os.Stat(s.path(h))
 	err := os.Remove(s.path(h))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err == nil && statErr == nil {
+		s.addUsage(-info.Size())
 	}
 	return err
 }

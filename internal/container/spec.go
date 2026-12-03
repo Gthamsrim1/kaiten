@@ -59,8 +59,17 @@ func ParseMounts(volumes, tmpfs []string) ([]Mount, error) {
 			return nil, fmt.Errorf("invalid volume %q (want SRC:DST[:ro])", v)
 		}
 		m := Mount{Type: "volume", Source: parts[0], Target: parts[1]}
-		m.ReadOnly = len(parts) == 3 && strings.Contains(parts[2], "ro")
-		if strings.HasPrefix(m.Source, "/") || strings.HasPrefix(m.Source, ".") || strings.HasPrefix(m.Source, "~") {
+		if len(parts) == 3 {
+			var err error
+			if m.ReadOnly, err = mountOptions(v, parts[2]); err != nil {
+				return nil, err
+			}
+		}
+		if !IsBindSource(m.Source) {
+			if err := CheckVolumeName(m.Source); err != nil {
+				return nil, err
+			}
+		} else {
 			m.Type = "bind"
 			if strings.HasPrefix(m.Source, "~") {
 				home, _ := os.UserHomeDir()

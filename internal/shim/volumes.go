@@ -32,8 +32,11 @@ func mountVolumes(rootfs string, mounts []container.Mount) error {
 			continue
 
 		case "volume":
+			if err := container.CheckVolumeName(m.Source); err != nil {
+				return err
+			}
 			src := container.VolumeDir(m.Source)
-			if err := os.MkdirAll(src, 0o755); err != nil {
+			if _, err := container.CreateVolume(m.Source, nil); err != nil {
 				return err
 			}
 			if empty(src) {

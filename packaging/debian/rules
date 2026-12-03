@@ -15,5 +15,6 @@ override_dh_auto_build:
 override_dh_auto_install:
 	install -Dm755 kaiten debian/kaiten/usr/bin/kaiten
 	install -Dm644 packaging/apparmor/kaiten debian/kaiten/etc/apparmor.d/kaiten
+	install -Dm644 packaging/systemd/kaiten-boot.service debian/kaiten/usr/lib/systemd/user/kaiten-boot.service
 
 override_dh_auto_test override_dh_auto_clean override_dh_dwz:

@@ -27,7 +27,10 @@ func OCIConfig(img *Image, diffIDs []string) []byte {
 		"created":      img.Created.Format(time.RFC3339Nano),
 		"config":       img.Config,
 		"rootfs":       map[string]any{"type": "layers", "diff_ids": diffIDs},
-		"history":      []map[string]string{{"created": img.Created.Format(time.RFC3339), "created_by": "kaiten"}},
+		"history":      []map[string]string{{"created": img.Created.Format(time.RFC3339), "created_by": "kaiten", "comment": img.Comment, "author": img.Author}},
+	}
+	if img.Author != "" {
+		cfg["author"] = img.Author
 	}
 	data, _ := json.Marshal(cfg)
 	return data
@@ -93,10 +96,12 @@ func (c *countWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-type blobInfo struct {
-	DiffID string
-	Digest string
-	Size   int64
+type Blob struct {
+	DiffID    string
+	Digest    string
+	Size      int64
+	Source    string `json:",omitempty"`
+	MediaType string `json:",omitempty"`
 }
 
 func indexPath(kind, digest string) string {
@@ -119,19 +124,30 @@ func LayerByDiffID(diffID string) (string, bool) {
 	return string(data), true
 }
 
-func RememberBlob(digest string, t *Tarball) {
-	os.MkdirAll(home.Path("layers", "blobs"), 0o755)
-	home.WriteJSON(indexPath("blobs", digest), blobInfo{DiffID: t.DiffID, Digest: t.Digest, Size: t.Size})
-	RememberDiffID(t.DiffID, digest)
+func RememberBlob(digest string, t *Tarball, source string) {
+	rememberBlob(digest, Blob{DiffID: t.DiffID, Digest: t.Digest, Size: t.Size, Source: source})
 	if t.Digest != digest && !HasLayer(t.Digest) {
 		os.Link(LayerPath(digest), LayerPath(t.Digest))
 	}
 }
 
-func PushedBlob(digest string) (diffID, blob string, size int64, ok bool) {
-	var b blobInfo
-	if home.ReadJSON(indexPath("blobs", digest), &b) != nil {
-		return "", "", 0, false
+func RememberPulled(digest, diffID string, size int64, source, mediaType string) {
+	if !HasLayer(digest) {
+		return
 	}
-	return b.DiffID, b.Digest, b.Size, true
+	rememberBlob(digest, Blob{DiffID: diffID, Digest: digest, Size: size, Source: source, MediaType: mediaType})
+}
+
+func rememberBlob(digest string, b Blob) {
+	os.MkdirAll(home.Path("layers", "blobs"), 0o755)
+	home.WriteJSON(indexPath("blobs", digest), b)
+	RememberDiffID(b.DiffID, digest)
+}
+
+func PushedBlob(digest string) (Blob, bool) {
+	var b Blob
+	if home.ReadJSON(indexPath("blobs", digest), &b) != nil || b.Digest == "" || b.DiffID == "" {
+		return Blob{}, false
+	}
+	return b, true
 }

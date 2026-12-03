@@ -18,7 +18,7 @@ func TestSeccomp(t *testing.T) {
 	run := func(extra ...string) string {
 		args := append([]string{"run", "--rm", "--network", "none"}, extra...)
 		return ok(t, append(args, image, "sh", "-c",
-			"grep Seccomp: /proc/self/status; unshare -U true 2>/dev/null; echo unshare=$?; mount -t tmpfs x /mnt 2>/dev/null; echo mount=$?")...)
+			"grep Seccomp: /proc/self/status; unshare -U true 2>/dev/null; echo unshare=$?; mount -t tmpfs x /tmp 2>&1; echo mount=$?")...)
 	}
 	if out := run(); !strings.Contains(out, "Seccomp:\t2") || !strings.Contains(out, "unshare=1") || !strings.Contains(out, "mount=1") {
 		t.Errorf("default profile not enforced:\n%s", out)

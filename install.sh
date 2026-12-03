@@ -101,7 +101,7 @@ if mkdir -p "$PREFIX" 2>/dev/null && [ -w "$PREFIX" ]; then
 else
 	asroot install -m 755 "$TMP/kaiten" "$BIN" || die "could not write $BIN"
 fi
-ok "$("$BIN" version)"
+ok "$("$BIN" version | head -1)"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on your PATH; add: export PATH=\"$PREFIX:\$PATH\"" ;; esac
 
 missing=()

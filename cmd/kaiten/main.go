@@ -22,14 +22,14 @@ var commands = map[string]func([]string){
 	"restart": cmdRestart, "kill": cmdKill, "rm": cmdRm, "ps": cmdPs, "logs": cmdLogs,
 	"exec": cmdExec, "inspect": cmdInspect, "wait": cmdWait, "pause": cmdPause,
 	"unpause": cmdUnpause, "rename": cmdRename, "port": cmdPort, "top": cmdTop,
-	"stats": cmdStats, "cp": cmdCp,
+	"stats": cmdStats, "cp": cmdCp, "export": cmdExport,
 	"pull": cmdPull, "images": cmdImages, "rmi": cmdRmi, "tag": cmdTag, "import": cmdImport,
 	"login": cmdLogin, "logout": cmdLogout, "save": cmdSave, "load": cmdLoad,
 	"push": cmdPush, "commit": cmdCommit, "build": cmdBuild, "up": cmdUp, "down": cmdDown,
-	"volume": cmdVolume, "system": cmdSystem, "info": func([]string) { cmdInfo() },
-	"doctor": cmdDoctor, "self-update": cmdSelfUpdate,
+	"volume": cmdVolume, "network": cmdNetwork, "system": cmdSystem, "info": func([]string) { cmdInfo() },
+	"doctor": cmdDoctor, "self-update": cmdSelfUpdate, "generate": cmdGenerate, "builder": cmdBuilder,
 	"vfs":     cmdVFS,
-	"version": func([]string) { fmt.Println("kaiten", version) },
+	"version": cmdVersion,
 	"image": func(args []string) {
 		sub := map[string]func([]string){"ls": cmdImages, "pull": cmdPull, "rm": cmdRmi,
 			"tag": cmdTag, "prune": cmdImagePrune, "inspect": cmdInspect, "import": cmdImport,
@@ -75,8 +75,8 @@ func main() {
 			os.Exit(127)
 		}
 		os.Exit(126)
-	case "__cp":
-		if err := cpMain(os.Args[2:]); err != nil {
+	case cpCommand, cpStoppedCommand:
+		if err := cpMain(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "kaiten:", err)
 			os.Exit(1)
 		}
@@ -113,11 +113,12 @@ func usage() {
   bring up a kaiten.yml project  kaiten up [-d]  ·  kaiten down [-v]
 
   containers   run  create  start  stop  restart  kill  rm  ps  logs  exec
-               inspect  wait  pause  unpause  top  stats  cp  rename  port
+               inspect  wait  pause  unpause  top  stats  cp  rename  port  export
   images       pull  push  images  rmi  tag  build  import  save  load  commit
+               builder prune
   projects     build  up  down                         (kaiten.yml or a Dockerfile)
-  system       volume  system df|prune|info|check  login  logout  vfs  version
-               doctor  self-update
+  system       volume  network  system df|prune|info|check|boot|service  login  logout  vfs  version
+               doctor  self-update  generate systemd
 
   kaiten COMMAND --help shows the options of a command.
 `)

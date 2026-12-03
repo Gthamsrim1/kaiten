@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -20,8 +21,8 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
-	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/logfile"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -30,9 +31,9 @@ import (
 func (b *Builder) step(st *state, s project.Step, ctx string, row *progress.Row) (bool, error) {
 	switch {
 	case s.Run != "":
-		return b.run(st, s, row)
+		return b.run(st, s, ctx, row)
 	case s.Copy != "":
-		return b.copy(st, s.Copy, ctx)
+		return b.copy(st, s.Copy, ctx, s.Add)
 	case s.Workdir != "":
 		if path.IsAbs(s.Workdir) {
 			st.cfg.WorkingDir = path.Clean(s.Workdir)
@@ -56,11 +57,14 @@ func (b *Builder) step(st *state, s project.Step, ctx string, row *progress.Row)
 	return false, nil
 }
 
-func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error) {
+func (b *Builder) run(st *state, s project.Step, ctx string, row *progress.Row) (bool, error) {
 	if st.img == nil {
 		return false, fmt.Errorf("run needs a base image with a shell, not scratch")
 	}
-	key := cacheKey(st, s)
+	if err := b.checkRequired(s); err != nil {
+		return false, err
+	}
+	key := cacheKey(st, s, ctx)
 	cfg := st.cfg
 	img, cached, err := b.once("run:"+key, func() (*image.Image, bool, error) {
 		if !b.NoCache {
@@ -68,7 +72,7 @@ func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error
 				return img, true, nil
 			}
 		}
-		img, err := b.execute(st.img, cfg, s, row)
+		img, err := b.execute(st.img, cfg, s, ctx, row)
 		if err != nil {
 			return nil, false, err
 		}
@@ -81,13 +85,26 @@ func (b *Builder) run(st *state, s project.Step, row *progress.Row) (bool, error
 	return cached, nil
 }
 
-func (b *Builder) execute(base *image.Image, stcfg image.Config, s project.Step, row *progress.Row) (*image.Image, error) {
+func (b *Builder) execute(base *image.Image, stcfg image.Config, s project.Step, ctx string, row *progress.Row) (*image.Image, error) {
+	cmd := []string{"/bin/sh", "-c", s.Run}
+	if len(s.Shell) > 0 {
+		cmd = append(append([]string(nil), s.Shell...), s.Run)
+	}
 	cfg := container.Config{
-		Image: "build", ImageID: base.ID, Cmd: []string{"/bin/sh", "-c", s.Run},
+		Image: "build", ImageID: base.ID, Cmd: cmd,
 		Env: stcfg.Env, WorkDir: stcfg.WorkingDir, User: stcfg.User,
 		Hostname: "kaiten-build", Network: b.Network, Init: true,
 	}
+	extra, env, cleanup, err := b.runMounts(ctx, s)
+	defer cleanup()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Mounts, cfg.Env = extra, append(append([]string(nil), cfg.Env...), env...)
 	for _, dir := range s.Cache {
+		if _, err := container.CreateVolume(cacheVolume(dir), map[string]string{container.LabelCache: dir}); err != nil {
+			return nil, err
+		}
 		cfg.Mounts = append(cfg.Mounts, container.Mount{Type: "volume", Source: cacheVolume(dir), Target: dir})
 	}
 	c, err := container.New("", cfg)
@@ -106,7 +123,8 @@ func (b *Builder) execute(base *image.Image, stcfg image.Config, s project.Step,
 	if c, err = container.Load(c.ID); err != nil {
 		return nil, err
 	}
-	id, err := runtime.Commit(c, "")
+	dropMountPoints(container.Dir(c.ID, "upper"), extra)
+	id, err := runtime.Commit(c, "", image.Changes{})
 	if err != nil {
 		return nil, err
 	}
@@ -133,46 +151,42 @@ func (b *Builder) runStep(c *container.Container, row *progress.Row) (int, error
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
 
-	f, err := os.Open(container.Dir(c.ID, "container.log"))
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	var pending []byte
-	buf := make([]byte, 32<<10)
-	for {
+	var stop error
+	var line []byte
+	done := func() bool {
 		select {
 		case <-sigs:
-			runtime.Kill(c, syscall.SIGKILL)
-			runtime.Wait(c, 10*time.Second)
-			return 0, fmt.Errorf("interrupted")
+			stop = fmt.Errorf("interrupted")
 		case <-b.abort:
-			runtime.Kill(c, syscall.SIGKILL)
-			runtime.Wait(c, 10*time.Second)
-			return 0, errCancelled
+			stop = errCancelled
 		default:
+			return !container.Alive(c.State.ShimPid, c.ID)
 		}
-		n, _ := f.Read(buf)
-		pending = append(pending, buf[:n]...)
-		for {
-			i := bytes.IndexByte(pending, '\n')
-			if i < 0 {
-				break
-			}
-			row.Log(string(pending[:i]))
-			pending = pending[i+1:]
-		}
-		if n > 0 {
-			continue
-		}
-		if !container.Alive(c.State.ShimPid, c.ID) {
-			if len(pending) > 0 {
-				row.Log(string(pending))
-			}
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+		runtime.Kill(c, syscall.SIGKILL)
+		runtime.Wait(c, 10*time.Second)
+		return true
 	}
+	logfile.Read(container.Dir(c.ID, "container.log"), logfile.Options{Tail: -1, Follow: true, Events: true, Done: done},
+		func(e logfile.Entry) error {
+			if e.Stream == logfile.Event {
+				if bytes.HasPrefix(e.Line, []byte("exit ")) {
+					return errExited
+				}
+				return nil
+			}
+			if line = append(line, e.Line...); !e.Partial {
+				row.Log(string(line))
+				line = line[:0]
+			}
+			return nil
+		})
+	if stop != nil {
+		return 0, stop
+	}
+	if len(line) > 0 {
+		row.Log(string(line))
+	}
+	runtime.Wait(c, 10*time.Second)
 	c, err = container.Load(c.ID)
 	if err != nil {
 		return 0, err
@@ -180,36 +194,16 @@ func (b *Builder) runStep(c *container.Container, row *progress.Row) (int, error
 	return c.State.ExitCode, nil
 }
 
-func cacheKey(st *state, s project.Step) string {
-	data, _ := json.Marshal([]any{st.img.ID, s.Run, s.Cache, st.cfg.Env, st.cfg.WorkingDir, st.cfg.User})
+var errExited = errors.New("exited")
+
+func cacheKey(st *state, s project.Step, ctx string) string {
+	parts := []any{st.img.ID, s.Run, s.Cache, st.cfg.Env, st.cfg.WorkingDir, st.cfg.User}
+	if len(s.Shell) > 0 || len(s.Mounts) > 0 {
+		parts = append(parts, s.Shell, mountsKey(ctx, s))
+	}
+	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
-}
-
-func cachePath() string { return home.Path("buildcache.json") }
-
-func cacheGet(key string) (*image.Image, error) {
-	cache := map[string]string{}
-	if err := home.ReadJSON(cachePath(), &cache); err != nil {
-		return nil, err
-	}
-	id, ok := cache[key]
-	if !ok {
-		return nil, image.ErrNotFound
-	}
-	return image.Get(id)
-}
-
-func cachePut(key, id string) error {
-	unlock, err := home.Lock("buildcache")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cache := map[string]string{}
-	home.ReadJSON(cachePath(), &cache)
-	cache[key] = id
-	return home.WriteJSON(cachePath(), cache)
 }
 
 func cacheVolume(dir string) string {

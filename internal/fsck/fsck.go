@@ -5,6 +5,7 @@
 package fsck
 
 import (
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 
 type Result struct {
 	Chunks    int
+	Total     int
 	BadChunks int
 	BadLayers []string
 	BadImages []string
@@ -29,9 +31,15 @@ func (r Result) OK() bool {
 	return r.BadChunks == 0 && len(r.BadLayers)+len(r.BadImages)+len(r.BadTags) == 0
 }
 
-func Run(repair bool) (Result, error) {
+func Run(repair bool) (Result, error) { return Sample(repair, 1) }
+
+func Sample(repair bool, fraction float64) (Result, error) {
 	var res Result
-	unlock, err := home.Lock("store")
+	lock := home.Lock
+	if !repair {
+		lock = home.RLock
+	}
+	unlock, err := lock("store")
 	if err != nil {
 		return res, err
 	}
@@ -41,8 +49,8 @@ func Run(repair bool) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	bad, n := badChunks(st)
-	res.Chunks, res.BadChunks = n, len(bad)
+	bad, n, total := badChunks(st, fraction)
+	res.Chunks, res.Total, res.BadChunks = n, total, len(bad)
 	if repair {
 		st.RemoveTemp()
 		for h := range bad {
@@ -69,13 +77,14 @@ func Run(repair bool) (Result, error) {
 	return res, err
 }
 
-func badChunks(st *cas.Store) (map[[32]byte]bool, int) {
+func badChunks(st *cas.Store, fraction float64) (map[[32]byte]bool, int, int) {
 	var (
-		mu   sync.Mutex
-		bad  = map[[32]byte]bool{}
-		n    int
-		wg   sync.WaitGroup
-		work = make(chan [32]byte, 64)
+		mu    sync.Mutex
+		bad   = map[[32]byte]bool{}
+		n     int
+		total int
+		wg    sync.WaitGroup
+		work  = make(chan [32]byte, 64)
 	)
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
@@ -88,10 +97,18 @@ func badChunks(st *cas.Store) (map[[32]byte]bool, int) {
 			}
 		})
 	}
-	st.Walk(func(h [32]byte, _ int64) error { n++; work <- h; return nil })
+	st.Walk(func(h [32]byte, _ int64) error {
+		total++
+		if fraction < 1 && rand.Float64() >= fraction {
+			return nil
+		}
+		n++
+		work <- h
+		return nil
+	})
 	close(work)
 	wg.Wait()
-	return bad, n
+	return bad, n, total
 }
 
 func layerOK(path string, st *cas.Store, bad map[[32]byte]bool) bool {

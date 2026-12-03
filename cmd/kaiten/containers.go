@@ -5,176 +5,17 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
-	"github.com/Gthamsrim1/kaiten/internal/image"
-	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
-
-func cmdPs(args []string) {
-	cmd := newCommand("ps", "[OPTIONS]")
-	all := cmd.bool("a,all", "also show stopped containers")
-	quiet := cmd.bool("q,quiet", "only print container IDs")
-	cmd.parse(args)
-
-	list, err := container.List()
-	if err != nil {
-		fatal(err)
-	}
-	var shown []*container.Container
-	hidden := 0
-	for _, c := range list {
-		if !*all && !alive(c) {
-			hidden++
-			continue
-		}
-		shown = append(shown, c)
-	}
-	if *quiet {
-		for _, c := range shown {
-			fmt.Println(c.ShortID())
-		}
-		return
-	}
-	if len(shown) == 0 {
-		fmt.Println(dimmed("  nothing running · kaiten run IMAGE or kaiten up to start something"))
-		if hidden > 0 {
-			fmt.Println(dimmed(fmt.Sprintf("  %d stopped %s · kaiten ps -a to see %s", hidden, plural(hidden, "container", "containers"), plural(hidden, "it", "them"))))
-		}
-		return
-	}
-
-	groups := map[string][]*container.Container{}
-	var order []string
-	for _, c := range shown {
-		g := c.Config.Labels["kaiten.project"]
-		if _, ok := groups[g]; !ok {
-			order = append(order, g)
-		}
-		groups[g] = append(groups[g], c)
-	}
-	sort.SliceStable(order, func(i, j int) bool { return order[i] != "" && (order[j] == "" || order[i] < order[j]) })
-
-	fmt.Println()
-	for _, g := range order {
-		cs := groups[g]
-		title := g
-		if title == "" {
-			title = "containers"
-		}
-		running := 0
-		for _, c := range cs {
-			if c.State.Status == container.Running {
-				running++
-			}
-		}
-		fmt.Printf("  %s  %s\n", accent(title), dimmed(fmt.Sprintf("%d of %d running", running, len(cs))))
-		var rows [][]string
-		for _, c := range cs {
-			rows = append(rows, []string{dot(c), c.Name, imageName(c), state(c), portList(c), memory(c)})
-		}
-		table("   ", rows)
-		fmt.Println()
-	}
-	if hidden > 0 {
-		fmt.Println(dimmed(fmt.Sprintf("  %d stopped %s hidden · kaiten ps -a shows %s", hidden, plural(hidden, "container", "containers"), plural(hidden, "it", "them"))))
-	}
-}
-
-func alive(c *container.Container) bool {
-	switch c.State.Status {
-	case container.Running, container.Paused, container.Restarting:
-		return true
-	}
-	return false
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
-}
-
-func dot(c *container.Container) string {
-	switch c.State.Status {
-	case container.Running:
-		return good("●")
-	case container.Paused, container.Restarting:
-		return warn("◐")
-	case container.Exited:
-		if c.State.ExitCode != 0 {
-			return bad("✕")
-		}
-	}
-	return dimmed("○")
-}
-
-func state(c *container.Container) string {
-	s := c.State
-	switch s.Status {
-	case container.Running:
-		return "up " + ago(s.StartedAt)
-	case container.Paused:
-		return warn("paused")
-	case container.Restarting:
-		return warn(fmt.Sprintf("restarting · exit %d", s.ExitCode))
-	case container.Exited:
-		if s.ExitCode != 0 {
-			return bad(fmt.Sprintf("exited %d", s.ExitCode)) + dimmed(" · "+ago(s.FinishedAt)+" ago")
-		}
-		return dimmed("exited · " + ago(s.FinishedAt) + " ago")
-	}
-	return dimmed("created")
-}
-
-func imageName(c *container.Container) string {
-	if tags := image.TagsOf(c.Config.ImageID); len(tags) > 0 {
-		for _, t := range tags {
-			if strings.HasPrefix(t, c.Config.Image) {
-				return dimmed(t)
-			}
-		}
-		return dimmed(tags[0])
-	}
-	return dimmed(c.Config.Image)
-}
-
-func portList(c *container.Container) string {
-	var out []string
-	for _, p := range c.Config.Ports {
-		host := p.HostIP
-		if host == "" {
-			host = "0.0.0.0"
-		}
-		spec := fmt.Sprintf("%s → %d", net.JoinHostPort(host, strconv.Itoa(p.HostPort)), p.ContainerPort)
-		if p.Proto == "udp" {
-			spec += "/udp"
-		}
-		out = append(out, spec)
-	}
-	return cool(strings.Join(out, ", "))
-}
-
-func memory(c *container.Container) string {
-	if c.State.Status != container.Running {
-		return ""
-	}
-	if n := cgroupStat(c, "memory.current", ""); n > 0 {
-		return dimmed(progress.Human(n))
-	}
-	return ""
-}
 
 func eachContainer(names []string, fn func(c *container.Container) error) {
 	errs := make([]error, len(names))
@@ -267,6 +108,7 @@ func removeContainer(c *container.Container, force bool) error {
 		runtime.Kill(c, 9)
 		runtime.Wait(c, 10*time.Second)
 	}
+	runtime.KillAll(c)
 	return runtime.Remove(container.Dir(c.ID))
 }
 
@@ -298,45 +140,42 @@ func cmdRename(args []string) {
 	if len(names) != 2 {
 		fatalf("rename requires exactly 2 arguments")
 	}
-	if _, err := container.Find(names[1]); err == nil {
-		fatalf("container name %q is already in use", names[1])
-	}
 	c, err := container.Find(names[0])
 	if err != nil {
 		fatal(err)
 	}
-	c.Name = names[1]
-	if err := container.Save(c); err != nil {
+	if err := container.Rename(c.ID, names[1]); err != nil {
 		fatal(err)
 	}
 }
 
 func cmdPort(args []string) {
-	eachContainerQuiet(newCommand("port", "CONTAINER").parse(args), func(c *container.Container) error {
-		for _, p := range c.Config.Ports {
-			fmt.Printf("%d/%s -> 0.0.0.0:%d\n", p.ContainerPort, p.Proto, p.HostPort)
+	rest := newCommand("port", "CONTAINER [PRIVATE_PORT[/PROTO]]").parse(args)
+	if len(rest) == 0 || len(rest) > 2 {
+		fatalf("port requires a container and an optional private port")
+	}
+	c, err := container.Find(rest[0])
+	if err != nil {
+		fatal(err)
+	}
+	found := false
+	for _, p := range c.Config.Ports {
+		ip := p.HostIP
+		if ip == "" {
+			ip = "0.0.0.0"
 		}
-		return nil
-	})
-}
-
-func cmdInspect(args []string) {
-	var out []any
-	for _, n := range newCommand("inspect", "NAME|ID...").parse(args) {
-		if c, err := container.Find(n); err == nil {
-			out = append(out, struct {
-				*container.Container
-				State container.State
-			}{c, c.State})
+		addr := net.JoinHostPort(ip, strconv.Itoa(p.HostPort))
+		if len(rest) == 1 {
+			fmt.Printf("%d/%s -> %s\n", p.ContainerPort, p.Proto, addr)
 			continue
 		}
-		img, err := imageGet(n)
-		if err != nil {
-			fatalf("no such object: %s", n)
+		port, proto, _ := strings.Cut(rest[1], "/")
+		if port == strconv.Itoa(p.ContainerPort) && (proto == "" || proto == p.Proto) {
+			fmt.Println(addr)
+			found = true
 		}
-		out = append(out, img)
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	enc.Encode(out)
+	if len(rest) == 2 && !found {
+		fatalf("no public port '%s' published for %s", rest[1], c.Name)
+	}
 }

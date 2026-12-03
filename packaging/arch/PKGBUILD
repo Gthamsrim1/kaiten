@@ -20,4 +20,5 @@ package() {
 	cd "kaiten-$pkgver"
 	install -Dm755 kaiten "$pkgdir/usr/bin/kaiten"
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 packaging/systemd/kaiten-boot.service "$pkgdir/usr/lib/systemd/user/kaiten-boot.service"
 }

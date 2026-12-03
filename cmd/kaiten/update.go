@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+
+	"github.com/Gthamsrim1/kaiten/internal/pgp"
 )
 
 const releases = "https://github.com/Gthamsrim1/kaiten/releases"
@@ -56,9 +58,12 @@ func cmdSelfUpdate(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	sum := sha256.Sum256(bin)
-	if !hasSum(sums, asset, hex.EncodeToString(sum[:])) {
-		fatalf("%s from %s does not match SHA256SUMS; not installing it", asset, tag)
+	sig, err := download(releases + "/download/" + tag + "/SHA256SUMS.asc")
+	if err != nil {
+		fatalf("%s has no signature for SHA256SUMS (%v); not installing it", tag, err)
+	}
+	if err := verifyRelease(bin, sums, sig, asset); err != nil {
+		fatalf("%s from %s: %v; not installing it", asset, tag, err)
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(self), ".kaiten-update-")
@@ -119,4 +124,15 @@ func hasSum(list []byte, name, sum string) bool {
 		}
 	}
 	return false
+}
+
+func verifyRelease(bin, sums, sig []byte, asset string) error {
+	if err := pgp.Verify(pgp.ReleaseKey, sums, sig); err != nil {
+		return fmt.Errorf("SHA256SUMS is not signed by the kaiten release key: %w", err)
+	}
+	sum := sha256.Sum256(bin)
+	if !hasSum(sums, asset, hex.EncodeToString(sum[:])) {
+		return fmt.Errorf("the binary does not match SHA256SUMS")
+	}
+	return nil
 }

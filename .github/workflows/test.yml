@@ -1,0 +1,31 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Allow unprivileged user namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+      - name: Install runtime dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y uidmap passt fuse3 util-linux
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go build ./...
+      - name: Unit, namespace and end-to-end tests
+        run: go test -count=1 ./...
+      - name: Race detector
+        run: go test -count=1 -race ./internal/...
+      - name: Fuzz hostile tar headers
+        run: go test -run '^$' -fuzz FuzzFromTar -fuzztime 30s ./internal/layer

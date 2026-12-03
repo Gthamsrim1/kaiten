@@ -14,9 +14,13 @@ import (
 )
 
 func systemCheck(args []string) {
-	cmd := newCommand("system check", "[--repair]")
+	cmd := newCommand("system check", "[--repair] [--sample PERCENT]")
 	repair := cmd.bool("repair", "remove damaged chunks, layers, images and tags so they can be pulled again")
+	sample := cmd.Float64("sample", 100, "verify only this percentage of chunks, chosen at random")
 	cmd.parse(args)
+	if *sample <= 0 || *sample > 100 {
+		fatalf("--sample must be between 0 and 100")
+	}
 
 	names := map[string][]string{}
 	if tags, err := image.Tags(); err == nil {
@@ -24,12 +28,16 @@ func systemCheck(args []string) {
 			names[id] = append(names[id], name)
 		}
 	}
-	res, err := fsck.Run(*repair)
+	res, err := fsck.Sample(*repair, *sample/100)
 	if err != nil {
 		fatal(err)
 	}
 
-	fmt.Printf("%s %d chunks checked\n", dimmed("○"), res.Chunks)
+	if res.Chunks < res.Total {
+		fmt.Printf("%s %d of %d chunks checked (%.4g%% sample)\n", dimmed("○"), res.Chunks, res.Total, *sample)
+	} else {
+		fmt.Printf("%s %d chunks checked\n", dimmed("○"), res.Chunks)
+	}
 	if res.OK() {
 		fmt.Println(good("●"), "store is healthy")
 		return

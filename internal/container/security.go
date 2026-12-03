@@ -7,6 +7,7 @@ package container
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/seccomp"
@@ -40,6 +41,31 @@ func (c *Config) ApplySecurityOpt(opts []string) error {
 			c.NoNewPrivileges = val != "false"
 		default:
 			return fmt.Errorf("--security-opt %q is not supported (seccomp=, no-new-privileges)", o)
+		}
+	}
+	return nil
+}
+
+func (c *Config) ApplyLogOpt(opts []string) error {
+	for _, o := range opts {
+		for _, kv := range strings.Split(o, ",") {
+			key, val, _ := strings.Cut(kv, "=")
+			var err error
+			switch key {
+			case "max-size":
+				if c.LogMaxSize, err = ParseBytes(val); err == nil && c.LogMaxSize <= 0 {
+					err = fmt.Errorf("must be positive")
+				}
+			case "max-file":
+				if c.LogMaxFiles, err = strconv.Atoi(val); err == nil && c.LogMaxFiles < 1 {
+					err = fmt.Errorf("must be at least 1")
+				}
+			default:
+				err = fmt.Errorf("not supported (max-size, max-file)")
+			}
+			if err != nil {
+				return fmt.Errorf("--log-opt %s: %w", kv, err)
+			}
 		}
 	}
 	return nil

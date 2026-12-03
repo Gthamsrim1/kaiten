@@ -224,3 +224,27 @@ services:
 		}
 	}
 }
+
+func TestComposeNetworks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compose.yaml")
+	os.WriteFile(path, []byte("services:\n  web:\n    image: x\n    networks: [front]\n"+
+		"  api:\n    image: x\n    networks:\n      back:\n      front: {aliases: [svc]}\n  worker:\n    image: x\n"+
+		"networks:\n  front: {}\n  back: {}\n"), 0o644)
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Networks(); strings.Join(got, ",") != "back,default,front" {
+		t.Errorf("networks = %v", got)
+	}
+	if got := f.NetworksOf("api"); strings.Join(got, ",") != "back,front" {
+		t.Errorf("api networks = %v", got)
+	}
+	if got := f.NetworksOf("worker"); strings.Join(got, ",") != "default" {
+		t.Errorf("worker networks = %v", got)
+	}
+	os.WriteFile(path, []byte("services:\n  web:\n    image: x\n    networks: [\"bad name\"]\n"), 0o644)
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "invalid name") {
+		t.Errorf("bad network name: %v", err)
+	}
+}

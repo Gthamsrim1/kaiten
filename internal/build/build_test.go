@@ -183,12 +183,12 @@ func TestDockerfileWithoutRun(t *testing.T) {
 func TestCacheHelpers(t *testing.T) {
 	t.Setenv("KAITEN_ROOT", t.TempDir())
 	st := &state{img: &image.Image{ID: "sha256:p"}, cfg: image.Config{Env: []string{"A=1"}}}
-	k1 := cacheKey(st, project.Step{Run: "make"})
-	if k1 != cacheKey(st, project.Step{Run: "make"}) || k1 == cacheKey(st, project.Step{Run: "make all"}) {
+	k1 := cacheKey(st, project.Step{Run: "make"}, "")
+	if k1 != cacheKey(st, project.Step{Run: "make"}, "") || k1 == cacheKey(st, project.Step{Run: "make all"}, "") {
 		t.Error("cache key not stable or not specific")
 	}
 	st.cfg.Env = []string{"A=2"}
-	if k1 == cacheKey(st, project.Step{Run: "make"}) {
+	if k1 == cacheKey(st, project.Step{Run: "make"}, "") {
 		t.Error("env change did not change the cache key")
 	}
 	if _, err := cacheGet(k1); err == nil {
@@ -266,5 +266,33 @@ func TestDescribe(t *testing.T) {
 	}
 	if stageLabel("image") != "" || stageLabel("@x/builder") != "builder " || fromName("alpine") != "docker.io/library/alpine:latest" {
 		t.Error("stage labels")
+	}
+}
+
+func TestCopyStaysInsideTheContext(t *testing.T) {
+	dir := context(t)
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "secret"), []byte("TOPSECRET"), 0o600)
+	os.Symlink(outside, filepath.Join(dir, "escape"))
+	os.Symlink(filepath.Join(outside, "secret"), filepath.Join(dir, "filelink"))
+	rel, _ := filepath.Rel(dir, filepath.Join(outside, "secret"))
+	for name, spec := range map[string]string{
+		"dot-dot":         rel + " /x",
+		"symlinked dir":   "escape/secret /x",
+		"glob through it": "escape/* /x/",
+	} {
+		recipes := map[string]*project.Recipe{"x": {From: "scratch", Steps: []project.Step{{Copy: spec}}}}
+		if _, err := builder(t, dir, recipes).Build("x"); err == nil || !strings.Contains(err.Error(), "outside the build context") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	recipes := map[string]*project.Recipe{"x": {From: "scratch", Steps: []project.Step{{Copy: "filelink /x"}}}}
+	img, err := builder(t, dir, recipes).Build("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := image.Tree(img)
+	if n := layer.Lookup(tree, "x"); n == nil || n.Entry.Kind != layer.Symlink {
+		t.Error("a symlink source was not copied as a symlink")
 	}
 }

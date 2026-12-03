@@ -62,7 +62,7 @@ steps:
 | `volumes` | `name:/path` for a project volume, `./dir:/path[:ro]` for a bind mount (relative to the file). |
 | `tmpfs` | Paths to mount as tmpfs. |
 | `after` | Services that must start (and be ready) first. |
-| `ready` | Command run inside the service with `/bin/sh -c` until it exits 0, or a mapping with `cmd` and the timings below. |
+| `ready` | Command run inside the service with `/bin/sh -c` until it exits 0, or a mapping with `cmd` and the timings below. After start-up it keeps running as the container's health check, so `kaiten ps` shows the service as healthy or unhealthy. Without `ready` the image's `HEALTHCHECK` is used. |
 | `restart` | `no`, `always`, `unless-stopped`, `on-failure[:N]`. |
 | `user`, `workdir`, `read_only`, `init` | As for `kaiten run`. |
 | `memory`, `cpus` | Limits, e.g. `512m` and `1.5`. |
@@ -90,6 +90,19 @@ All services of a project run in one pod: a shared network namespace connected t
 
 Without pasta, services use the host network directly and still reach each other via `localhost`.
 
+### Separate networks
+
+When any service lists `networks`, the project switches to separate networks, as in Docker:
+
+```yaml
+services:
+  web:   {image: nginx, networks: [front], ports: ["8080:80"]}
+  api:   {image: api, networks: [front, back]}
+  db:    {image: postgres:16-alpine, networks: [back]}
+```
+
+Each service then gets its own network namespace and its own pasta for outbound traffic and its published ports, so two services can listen on the same port. Each network is a bridge inside the project's pod, and a service gets an address on every network it lists (`10.89.N.x`). Service names resolve to those addresses, but only for services that share a network with it; services on different networks cannot reach each other. Services without `networks` join a network called `default`. Requires `ip` from iproute2.
+
 ## Compose files
 
 `kaiten up`, `down` and `build` read a Compose file when the project has no `kaiten.yml`: `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`, in that order. `-f FILE` reads FILE as a Compose file when its name contains `compose`, and as a `kaiten.yml` otherwise.
@@ -104,14 +117,14 @@ Without pasta, services use the host network directly and still reach each other
 | `ports` | Short syntax, or `target`, `published`, `host_ip`, `protocol`. |
 | `volumes` | Short syntax, or `type` (`volume`, `bind`, `tmpfs`), `source`, `target`, `read_only`. A volume with only a container path gets a named volume of its own. |
 | `depends_on` | A list or a mapping. `condition: service_healthy` waits for the dependency's `healthcheck` test, like `ready`. `service_completed_successfully` is treated as `service_started`. |
-| `healthcheck` | Used only when another service waits for it with `service_healthy`. `test`, `interval`, `timeout`, `retries`, `start_period` and `start_interval` become the service's `ready` check. |
+| `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period` and `start_interval` become the service's `ready` check, which `service_healthy` waits for and which keeps running as the health check. |
 | `restart`, `user`, `working_dir`, `read_only`, `init` | As for `kaiten.yml`. |
 | `mem_limit`, `cpus`, `deploy.resources.limits` | `memory` and `cpus`. |
 | `profiles` | A service with profiles starts only when one of them is in `COMPOSE_PROFILES`. |
 
 Variables use Compose syntax: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR:?error}`, and `$$` for a literal `$`. They come from the shell and from a `.env` file next to the Compose file.
 
-`networks`, `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `secrets` and `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
+`networks` on a service works as described in [Separate networks](#separate-networks); aliases and network options are ignored. `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `secrets` and `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
 
 Services run in one pod as described under [Networking](#networking): they reach each other by service name, but two services cannot listen on the same port.
 
@@ -123,5 +136,6 @@ pasta cannot forward IPv6 connections to an IPv4 listener. If the port also list
 
 ## Lifecycle
 
-- `kaiten up` builds missing images, then starts services in `after` order, waiting for each `ready` check. A service whose configuration is unchanged and that is still running is left alone; otherwise it is recreated. Without `-d` it streams all logs prefixed with the service name, and Ctrl-C stops the services.
-- `kaiten down` stops and removes the project's containers and pod. With `-v` it also removes the project's volumes.
+- `kaiten up` pulls missing images (three at a time), builds the project's images, then starts services in `after` order: services whose dependencies are all up start together, and each waits for its `ready` check. A service whose configuration is unchanged and that is still running is left alone; otherwise it is recreated. If a service fails, `up` lists which services are up, which failed and which were not started. Without `-d` it streams all logs prefixed with the service name, and Ctrl-C stops the services.
+- Containers of services that are no longer in the file are reported as orphans; `up --remove-orphans` removes them.
+- `kaiten down` stops services in reverse `after` order, so a service stops before what it depends on, then removes the containers (orphans included) and the pod. It removes everything it can and reports every failure. With `-v` it also removes the project's volumes; `--rmi local` removes the images the project built, and `--rmi all` also the images its services pulled.

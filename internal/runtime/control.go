@@ -46,7 +46,11 @@ func Kill(c *container.Container, sig syscall.Signal) error {
 	if sig == syscall.SIGKILL || c.State.Status == container.Restarting {
 		markStopped(c)
 	}
-	return signalPid1(c, sig)
+	err := signalPid1(c, sig)
+	if sig == syscall.SIGKILL {
+		KillAll(c)
+	}
+	return err
 }
 
 func Stop(c *container.Container, timeout time.Duration) error {
@@ -60,7 +64,7 @@ func Stop(c *container.Container, timeout time.Duration) error {
 	if err := signalPid1(c, ParseSignal(c.Config.StopSignal)); err != nil {
 		return err
 	}
-	if Wait(c, timeout) {
+	if timeout > 0 && Wait(c, timeout) {
 		return nil
 	}
 	if c, err := container.Load(c.ID); err == nil {
@@ -72,17 +76,6 @@ func Stop(c *container.Container, timeout time.Duration) error {
 
 func markStopped(c *container.Container) {
 	os.WriteFile(container.Dir(c.ID, "stopped"), nil, 0o644)
-}
-
-func Wait(c *container.Container, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for container.Alive(c.State.ShimPid, c.ID) {
-		if timeout > 0 && time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return true
 }
 
 func Pause(c *container.Container) error   { return freeze(c, "1", container.Paused) }

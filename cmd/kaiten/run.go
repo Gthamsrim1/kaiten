@@ -14,17 +14,20 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/network"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
 type runFlags struct {
 	*command
-	name, user, workdir, hostname, network, entrypoint, restart, memory, pull, stopSignal *string
-	env, envFile, volumes, tmpfs, ports, dns, hosts, labels, capAdd, capDrop, securityOpt *list
-	detach, interactive, tty, rm, readOnly, init, privileged, publishAll                  *bool
-	cpus                                                                                  *string
-	pids, stopTimeout                                                                     *int
+	name, user, workdir, hostname, network, entrypoint, restart, memory, pull, stopSignal, gpus   *string
+	env, envFile, volumes, tmpfs, ports, dns, hosts, labels, capAdd, capDrop, securityOpt, logOpt *list
+	devices, ulimits                                                                              *list
+	detach, interactive, tty, rm, readOnly, init, privileged, publishAll                          *bool
+	cpus                                                                                          *string
+	pids, stopTimeout                                                                             *int
+	health                                                                                        *healthFlags
 }
 
 func newRunFlags(name string) *runFlags {
@@ -35,7 +38,10 @@ func newRunFlags(name string) *runFlags {
 		user:        c.string("u,user", "", "username or UID[:GID]"),
 		workdir:     c.string("w,workdir", "", "working directory inside the container"),
 		hostname:    c.string("h,hostname", "", "container hostname"),
-		network:     c.string("network,net", "", "network: pasta (default), host, none"),
+		network:     c.string("network,net", "", "network: pasta (default), host, none, container:NAME"),
+		gpus:        c.string("gpus", "", "'all' passes the host's GPU devices through"),
+		devices:     c.list("device", "add a host device: /dev/HOST[:/dev/CONTAINER][:rwm]"),
+		ulimits:     c.list("ulimit", "set a resource limit: NAME=SOFT[:HARD], e.g. nofile=1024:2048"),
 		entrypoint:  c.string("entrypoint", "", "override the image entrypoint"),
 		restart:     c.string("restart", "no", "restart policy: no, always, unless-stopped, on-failure[:N]"),
 		memory:      c.string("m,memory", "", "memory limit (e.g. 512m, 2g)"),
@@ -55,6 +61,7 @@ func newRunFlags(name string) *runFlags {
 		capAdd:      c.list("cap-add", "add a Linux capability"),
 		capDrop:     c.list("cap-drop", "drop a Linux capability"),
 		securityOpt: c.list("security-opt", "seccomp=unconfined|PROFILE.json, no-new-privileges"),
+		logOpt:      c.list("log-opt", "log rotation: max-size=20m, max-file=5"),
 		detach:      c.bool("d,detach", "run in the background and print the container ID"),
 		interactive: c.bool("i,interactive", "keep STDIN open"),
 		tty:         c.bool("t,tty", "allocate a pseudo-TTY"),
@@ -63,6 +70,7 @@ func newRunFlags(name string) *runFlags {
 		init:        c.bool("init", "run an init that forwards signals and reaps zombies"),
 		privileged:  c.bool("privileged", "keep all capabilities and unmask /proc and /sys"),
 		publishAll:  c.bool("P,publish-all", "publish every exposed port on the same host port"),
+		health:      newHealthFlags(c),
 	}
 }
 
@@ -171,6 +179,9 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 	if err := cfg.ApplySecurityOpt(*f.securityOpt); err != nil {
 		return cfg, err
 	}
+	if err := cfg.ApplyLogOpt(*f.logOpt); err != nil {
+		return cfg, err
+	}
 	var err error
 	if cfg.Env, err = container.MergeEnv(cfg.Env, *f.envFile, *f.env); err != nil {
 		return cfg, err
@@ -193,8 +204,26 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 	if cfg.Ports, err = container.ParsePorts(*f.ports, *f.publishAll, ic.ExposedPorts); err != nil {
 		return cfg, err
 	}
-	cfg.Network, err = pickNetwork(cfg.Network, len(cfg.Ports) > 0)
-	return cfg, err
+	if cfg.Devices, err = container.ParseDevices(*f.devices, *f.gpus); err != nil {
+		return cfg, err
+	}
+	if cfg.Ulimits, err = container.ParseUlimits(*f.ulimits); err != nil {
+		return cfg, err
+	}
+	if cfg.Healthcheck, err = f.health.apply(ic.Healthcheck); err != nil {
+		return cfg, err
+	}
+	if n, nerr := network.Get(cfg.Network); nerr == nil {
+		cfg.Pod, cfg.Network = network.PodName(n.Name), "pasta"
+		cfg.Networks = []container.Attachment{{Network: n.Name, Bridge: network.Bridge}}
+	}
+	if cfg.Network, err = pickNetwork(cfg.Network, len(cfg.Ports) > 0); err != nil {
+		return cfg, err
+	}
+	if cfg.Network == "pasta" && len(*f.ports) == 0 && !*f.publishAll {
+		cfg.Ports = exposedOnLoopback(ic.ExposedPorts)
+	}
+	return cfg, nil
 }
 
 func pickNetwork(n string, publishes bool) (string, error) {
@@ -213,5 +242,15 @@ func pickNetwork(n string, publishes bool) (string, error) {
 	case "host", "none":
 		return n, nil
 	}
-	return "", fmt.Errorf("unsupported network %q (use pasta, host or none)", n)
+	if name, ok := strings.CutPrefix(n, "container:"); ok {
+		if publishes {
+			return "", errors.New("conflicting options: --network container:NAME cannot publish ports")
+		}
+		owner, err := container.Find(name)
+		if err != nil {
+			return "", err
+		}
+		return "container:" + owner.ID, nil
+	}
+	return "", fmt.Errorf("unsupported network %q (use pasta, host, none or container:NAME)", n)
 }

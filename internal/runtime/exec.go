@@ -33,7 +33,9 @@ type ExecOptions struct {
 	Tty         bool
 	Interactive bool
 	Detach      bool
+	Privileged  bool
 	Timeout     time.Duration
+	Output      io.Writer
 }
 
 func Exec(c *container.Container, o ExecOptions) (int, error) {
@@ -58,7 +60,11 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		wd = "/"
 	}
 
-	args := []string{"--target", strconv.Itoa(c.State.Pid), "--user", "--pid"}
+	args := []string{"--target", strconv.Itoa(c.State.Pid), "--pid"}
+	ownNS, _ := os.Readlink("/proc/self/ns/user")
+	if target, _ := os.Readlink(fmt.Sprintf("/proc/%d/ns/user", c.State.Pid)); target != ownNS {
+		args = append(args, "--user")
+	}
 	if sg, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", c.State.Pid)); strings.TrimSpace(string(sg)) == "deny" {
 		if u.UID != 0 {
 			return 126, fmt.Errorf("user %s needs multiple uids mapped: install uidmap", spec)
@@ -106,11 +112,18 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 			cmd.Stdin = os.Stdin
 		}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if o.Output != nil {
+			cmd.Stdout, cmd.Stderr = o.Output, o.Output
+		}
 		if o.Timeout > 0 {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		}
 	}
 
+	cgroup, _ := CgroupDir(c)
+	if err := enterUserTree(cgroup); err != nil {
+		return 126, fmt.Errorf("exec: outside your systemd user session and could not move into it: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
 		return 126, err
 	}
@@ -125,10 +138,9 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		defer timer.Stop()
 	}
 	es := pid1.ExecSpec{Pid: c.State.Pid, JoinNet: c.Config.Network != "host", Config: c.Config,
-		User: u, WorkDir: wd, Cmd: o.Cmd, Env: env}
-	if dir, err := CgroupDir(c); err == nil {
-		es.Cgroup = dir
-	}
+		User: u, WorkDir: wd, Cmd: o.Cmd, Env: env, Cgroup: cgroup}
+	es.Config.Privileged = es.Config.Privileged || o.Privileged
+
 	if err := json.NewEncoder(specW).Encode(es); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()

@@ -96,16 +96,44 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 
 | Area | Commands |
 |---|---|
-| Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit` |
-| Images | `pull push images rmi tag import save load login logout image prune` |
+| Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit export` |
+| Images | `pull push images rmi tag import save load login logout image prune builder prune` |
 | Projects | `build up down` (from `kaiten.yml` or a Compose file, see below) |
-| System | `volume create/ls/rm/inspect/prune`, `system df/prune/info/check`, `doctor`, `self-update`, `version` |
+| System | `volume create/ls/rm/inspect/prune`, `network create/ls/rm/inspect/prune`, `system df/prune/info/check/service`, `doctor`, `self-update`, `version` |
 
-`run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt -l --stop-signal --stop-timeout --pull`.
+`run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none, container:NAME, NETWORK) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt --device --gpus all --ulimit -l --stop-signal --stop-timeout --pull --log-opt`, and Docker's health check flags `--health-cmd --health-interval --health-timeout --health-start-period --health-retries --no-healthcheck`. `--add-host NAME:host-gateway` resolves to the host.
 
-`-p HOST:CONTAINER` publishes on the host's IPv4 addresses; add `-p [::]:HOST:CONTAINER` for IPv6 (see [Ports and IPv6](docs/kaiten-yml.md#ports-and-ipv6)).
+`-p HOST:CONTAINER` publishes on the host's IPv4 addresses; add `-p [::]:HOST:CONTAINER` for IPv6 (see [Ports and IPv6](docs/kaiten-yml.md#ports-and-ipv6)). `-P` publishes every port the image `EXPOSE`s. With neither, each exposed port is forwarded from `127.0.0.1` on the same port when that port is free, so the container is reachable from this machine but not from the network, much like Docker's bridge address; a port that is already taken is skipped with a note.
 
-`kaiten save` writes docker-archive tarballs that `docker load` accepts, and `kaiten load` reads `docker save` output. `kaiten login` and pulls also reuse existing `docker login` credentials.
+`kaiten network create NAME` makes a network that containers join with `run --network NAME`. Containers on the same network reach each other by container name (each gets an address in `10.90.N.0/24`, and the `/etc/hosts` of every member is updated as containers join), can listen on the same ports, and cannot reach containers on other networks. Each still has its own outbound connection and published ports. `network connect` and `disconnect` are not supported yet. Requires `ip` from iproute2.
+
+`ps`, `images`, `volume ls`, `inspect` and `stats` accept Docker's `--format` templates (`table`, `json`, `{{.Names}}`) and `ps`, `images` and `volume ls` accept `--filter` (`name`, `label`, `status`, `health`, `ancestor`, `dangling`, `reference`). Containers with a health check, from the image's `HEALTHCHECK` or `--health-cmd`, are probed for as long as they run and show `(healthy)` or `(unhealthy)` in `ps`.
+
+`kaiten save` writes archives that both `docker load` and OCI tools accept (docker-archive plus an OCI image layout), and `kaiten load` reads `docker save` output or an OCI layout. `kaiten login` stores credentials in Docker's credential helper (`credsStore`, `credHelpers`) when one is configured, and pulls reuse existing `docker login` credentials. Pulls resume interrupted downloads. For `zstd:chunked` layers (as `podman push --compression-format zstd:chunked` writes them) kaiten reads the layer's table of contents and downloads only the files it does not already have; each file is checked against its digest and the reassembled layer against the image's diff ID, and any mismatch falls back to downloading the whole layer. An image without a linux/amd64 build runs its 386 build (arm64 hosts likewise fall back to arm). Pushes upload layers in parallel, mount layers that already exist in another repository of the registry, and send large layers in chunks.
+
+### Docker API
+
+`kaiten system service` serves the Docker Engine API on a unix socket that only you can open (`$XDG_RUNTIME_DIR/kaiten/docker.sock` by default, or `--socket PATH`), so the `docker` CLI and Docker SDKs can drive kaiten:
+
+```bash
+kaiten system service &
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/kaiten/docker.sock
+docker run --rm alpine echo hi
+```
+
+It serves only while it runs; there is still no daemon. Supported: ping, version and info; containers (create, list, inspect, start, stop, restart, kill, pause, unpause, rename, remove, wait, logs, attach for output); exec without stdin; images (list, inspect, pull, tag, remove). Stdin for `attach` and `exec`, builds, networks and volumes are not served, so `docker run -i`, `docker build` and `docker compose` do not work through it yet.
+
+Registry mirrors and the registries searched for short names are set in `~/.config/kaiten/registries.json`:
+
+```json
+{
+  "mirrors": {"docker.io": ["mirror.example.com"]},
+  "search": ["docker.io", "quay.io"],
+  "verify": {"ghcr.io/myorg": "/home/me/.config/kaiten/cosign.pub"}
+}
+```
+
+`verify` makes pulls from a registry or repository prefix require a [cosign](https://github.com/sigstore/cosign) signature made with the given public key (ECDSA, Ed25519 or RSA, as `cosign generate-key-pair` writes). The signature must name the pulled manifest (or the index it came from) and the same repository; otherwise the pull fails and nothing is stored. Keyless signatures are not supported. Images already in the store, from `load` or `import`, are not checked again.
 
 ## kaiten.yml: build and run in one file
 
@@ -143,12 +171,13 @@ services:
 kaiten up          # build, start in order, stream logs; Ctrl-C stops
 kaiten up -d       # in the background; unchanged services are left alone
 kaiten down -v     # remove containers, the pod and named volumes
+kaiten down --rmi local   # also remove the images the project built
 kaiten build       # just build the images
 ```
 
 How it differs from Docker, and why:
 
-- **Pods instead of bridge networks.** A project's services share one network namespace and talk over `localhost`; every service name resolves to `127.0.0.1`. There is no bridge, NAT or DNS server. As in a Kubernetes pod, two services cannot listen on the same port.
+- **Pods instead of bridge networks.** A project's services share one network namespace and talk over `localhost`; every service name resolves to `127.0.0.1`. There is no bridge, NAT or DNS server. As in a Kubernetes pod, two services cannot listen on the same port. Projects that list `networks` get Docker-style separate networks instead, each service with its own namespace ([details](docs/kaiten-yml.md#separate-networks)).
 - **Cheap layers.** Layers share chunks, so each step can be its own step; there is no reason to chain commands with `&&`.
 - **Content-addressed copies.** `copy` steps chunk files straight into the store without starting a container. Copied files get a fixed mtime, so the layer depends only on file contents and unchanged copies are always cache hits. `copy --from=IMAGE` reuses another image's chunks without copying data.
 - **Cache directories.** `cache:` on a `run` step mounts a persistent directory that is shared by all builds and never stored in the image.
@@ -171,7 +200,16 @@ kaiten build -t myapp:latest .
 kaiten build -t myapp -f docker/Dockerfile --build-arg VERSION=2 .
 ```
 
-A recipe can also point at one: `images: {app: {dockerfile: Dockerfile}}`. Supported: `FROM [AS]`, `RUN`, `COPY`/`ADD` (local files, `--from`, `--chown`), `ENV`, `ARG`, `WORKDIR`, `USER`, `CMD`, `ENTRYPOINT`, `EXPOSE`, `LABEL`, `STOPSIGNAL`. `HEALTHCHECK`, `VOLUME`, `SHELL` and `ONBUILD` are ignored, and `ADD` does not fetch URLs or unpack archives.
+A recipe can also point at one: `images: {app: {dockerfile: Dockerfile}}`. Supported: `FROM [--platform] [AS]`, `RUN` (with `--mount=type=cache|secret|ssh|bind|tmpfs`), `COPY`/`ADD` (`--from`, `--chown`; `ADD` also fetches URLs and unpacks local gzip, bzip2 and zstd archives), `ENV`, `ARG` (including `TARGETPLATFORM`, `TARGETARCH` and the other predefined platform arguments), `WORKDIR`, `USER`, `CMD`, `ENTRYPOINT`, `EXPOSE`, `LABEL`, `STOPSIGNAL`, `SHELL`, `VOLUME` (recorded in the image) and `HEALTHCHECK`. `ONBUILD` is ignored. `COPY` and `ADD` only read files inside the build context, also through symlinks.
+
+```bash
+kaiten build --target test .                          # stop at a stage
+kaiten build --secret id=npm,src=$HOME/.npmrc .       # RUN --mount=type=secret,id=npm
+kaiten build --secret id=token,env=GITHUB_TOKEN .
+kaiten build --ssh default .                          # RUN --mount=type=ssh uses $SSH_AUTH_SOCK
+```
+
+Secrets and the SSH socket are mounted only while the step runs; they are never stored in a layer or in the build cache key.
 
 ## How it works
 
@@ -200,7 +238,7 @@ kaiten run (your user)
 
 ## Crash safety
 
-Chunks and metadata are fsynced before they are renamed into place, so a crash or power loss leaves either the old file or the complete new one. Reads check each chunk's length and, for compressed chunks, zstd's checksum. `kaiten system check` verifies every chunk's SHA-256 plus every layer, image and tag; `--repair` removes what is damaged, after which pulling the affected images again restores them.
+Chunks and metadata are fsynced before they are renamed into place, so a crash or power loss leaves either the old file or the complete new one. Reads check each chunk's length and, for compressed chunks, zstd's checksum. `kaiten system check` verifies every chunk's SHA-256 plus every layer, image and tag; `--sample 5` checks a random 5% of chunks for a quick check of a large store; `--repair` removes what is damaged, after which pulling the affected images again restores them.
 
 ## Project Structure
 
@@ -243,7 +281,7 @@ go test -fuzz FuzzFromTar ./internal/layer   # hostile tar headers
 
 ## Not yet supported
 
-`attach`, healthchecks, user-defined networks (`network create`), anonymous volumes from `VOLUME`, `export`/`history`/`diff`, `cp` into stopped containers, AppArmor and SELinux labels, logging drivers, swarm, and non-Linux hosts.
+`attach`, `network connect`/`disconnect`, anonymous volumes from `VOLUME`, `history`/`diff`, AppArmor and SELinux labels, logging drivers, swarm, and non-Linux hosts.
 
 ## License
 

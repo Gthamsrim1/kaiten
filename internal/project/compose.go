@@ -66,6 +66,7 @@ type composeService struct {
 	ReadOnly   bool     `yaml:"read_only"`
 	Init       bool     `yaml:"init"`
 	Profiles   []string `yaml:"profiles"`
+	Networks   Networks `yaml:"networks"`
 	Deploy     struct {
 		Resources struct {
 			Limits struct {
@@ -174,7 +175,7 @@ func LoadCompose(path string) (*File, error) {
 		f.Name = os.Getenv("COMPOSE_PROJECT_NAME")
 	}
 	if f.Name == "" {
-		f.Name = sanitize(filepath.Base(dir))
+		f.Name = projectSlug(dir)
 	}
 	f.Warnings = composeIgnored(&doc)
 	for _, o := range []string{"compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"} {
@@ -236,7 +237,7 @@ func convertService(f *File, name string, cs *composeService, ready map[string]b
 	svc := &Service{
 		Image: cs.Image, Command: cs.Command, Entrypoint: cs.Entrypoint, Env: cs.Environment,
 		EnvFile: Strings(cs.EnvFile), Tmpfs: cs.Tmpfs, User: cs.User, Workdir: cs.WorkingDir,
-		ReadOnly: cs.ReadOnly, Init: cs.Init, Memory: cs.MemLimit,
+		ReadOnly: cs.ReadOnly, Init: cs.Init, Memory: cs.MemLimit, Networks: cs.Networks,
 	}
 	switch cs.Restart {
 	case "", "no":

@@ -26,6 +26,18 @@ func TestCommitSaveLoad(t *testing.T) {
 		t.Errorf("committed image: %q", out)
 	}
 
+	ok(t, "commit", "-c", `CMD ["cat", "/greeting"]`, "-c", "ENV EXTRA=1", "-m", "first cut", "--author", "tester", "cm", "committed:v2")
+	if out := ok(t, "run", "--rm", "--network", "none", "committed:v2"); out != "hello\n" {
+		t.Errorf("commit -c CMD: %q", out)
+	}
+	if out := ok(t, "inspect", "-f", "{{.Author}}|{{.Comment}}|{{json .Config.Env}}", "committed:v2"); !strings.HasPrefix(out, "tester|first cut|") || !strings.Contains(out, "EXTRA=1") {
+		t.Errorf("commit metadata: %q", out)
+	}
+	if r := k(t, "", "commit", "-c", "RUN rm -rf /", "cm"); r.code == 0 {
+		t.Error("commit accepted a RUN change")
+	}
+	ok(t, "rmi", "committed:v2")
+
 	archive := filepath.Join(t.TempDir(), "img.tar")
 	ok(t, "save", "-o", archive, "committed:v1")
 	names := tarNames(t, archive)

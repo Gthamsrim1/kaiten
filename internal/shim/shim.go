@@ -85,6 +85,9 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 		err = mountDev(rootfs, full)
 	}
 	if err == nil {
+		err = mountDevices(rootfs, c.Config.Devices)
+	}
+	if err == nil {
 		err = writeEtcFiles(c, rootfs)
 	}
 	if err == nil {
@@ -147,10 +150,18 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	cmd := exec.Command("/proc/self/exe", runtime.InitCommand, c.ID)
 	cmd.ExtraFiles = []*os.File{goR, execW}
 	flags := syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWUTS | syscall.CLONE_NEWIPC | syscall.CLONE_NEWCGROUP
-	if c.Config.Network != "host" && c.Config.Network != "pod" {
+	if c.Config.OwnNetwork() {
 		flags |= syscall.CLONE_NEWNET
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: uintptr(flags)}
+	if dir, ok := runtime.PayloadCgroup(); ok {
+		fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return 0, fmt.Errorf("open container cgroup: %w", err)
+		}
+		defer unix.Close(fd)
+		cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, fd
+	}
 
 	streams, err := newStdio(c, rootfs, attached, cmd)
 	if err != nil {
@@ -167,11 +178,18 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	}
 
 	if c.Config.Network == "pasta" {
-		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false, ""); err != nil {
+		pidFile := container.Dir(c.ID, "pasta.pid")
+		defer runtime.StopPasta(pidFile)
+		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false, pidFile); err != nil {
 			cmd.Process.Kill()
 			cmd.Wait()
 			return 0, err
 		}
+	}
+	if err := runtime.AttachNetworks(c, cmd.Process.Pid); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return 0, err
 	}
 
 	goW.Write([]byte{1})
@@ -187,6 +205,10 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 		return 0, err
 	}
 	notify(nil)
+	streams.log.Event("start " + strconv.Itoa(c.State.Restarts+1))
+	exited := make(chan struct{})
+	defer close(exited)
+	go monitorHealth(*c, exited)
 
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
@@ -197,7 +219,14 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 		}
 	}()
 
-	err = cmd.Wait()
+	code, err := exitCode(cmd.Wait())
+	if err == nil {
+		streams.log.Event("exit " + strconv.Itoa(code))
+	}
+	return code, err
+}
+
+func exitCode(err error) (int, error) {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
@@ -208,10 +237,7 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	return 0, err
 }
 
-func stoppedByUser(c *container.Container) bool {
-	_, err := os.Stat(container.Dir(c.ID, "stopped"))
-	return err == nil
-}
+func stoppedByUser(c *container.Container) bool { return container.StoppedByUser(c.ID) }
 
 func shouldRestart(c *container.Container, code int) bool {
 	if stoppedByUser(c) {

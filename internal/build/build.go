@@ -31,6 +31,9 @@ type Builder struct {
 	Network string
 	Pull    string
 	NoCache bool
+	Target  string
+	Secrets map[string]string
+	SSH     map[string]string
 	Out     io.Writer
 	board   *progress.Board
 	failed  *progress.Row
@@ -297,6 +300,15 @@ func finish(st *state, r *project.Recipe) {
 		}
 		st.cfg.Labels[k] = v
 	}
+	for _, v := range r.Volumes {
+		if st.cfg.Volumes == nil {
+			st.cfg.Volumes = map[string]struct{}{}
+		}
+		st.cfg.Volumes[v] = struct{}{}
+	}
+	if r.Health != nil {
+		st.cfg.Healthcheck = r.Health
+	}
 }
 
 func (st *state) commitLayer(entries []layer.Entry) (bool, error) {
@@ -320,7 +332,11 @@ func describe(s project.Step) string {
 	case s.Run != "":
 		return "RUN " + strings.Join(strings.Fields(s.Run), " ")
 	case s.Copy != "":
-		return "COPY " + fromFlag.ReplaceAllStringFunc(s.Copy, func(m string) string {
+		verb := "COPY "
+		if s.Add {
+			verb = "ADD "
+		}
+		return verb + fromFlag.ReplaceAllStringFunc(s.Copy, func(m string) string {
 			return "--from=" + strings.TrimSpace(stageLabel(fromFlag.FindStringSubmatch(m)[1]))
 		})
 	case s.Workdir != "":

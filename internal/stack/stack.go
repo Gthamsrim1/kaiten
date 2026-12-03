@@ -15,6 +15,7 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/build"
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 )
@@ -26,8 +27,9 @@ const (
 )
 
 type Stack struct {
-	File *project.File
-	Out  io.Writer
+	File          *project.File
+	Out           io.Writer
+	RemoveOrphans bool
 }
 
 func (s *Stack) Builder(noCache bool) *build.Builder {
@@ -38,6 +40,8 @@ func (s *Stack) Builder(noCache bool) *build.Builder {
 	return &build.Builder{Dir: s.File.Dir, Recipes: s.File.Images, Tag: s.File.ImageTag,
 		Network: network, Pull: "missing", NoCache: noCache, Out: s.Out}
 }
+
+func (s *Stack) lock() (func(), error) { return home.Lock("project-" + s.File.Name) }
 
 func (s *Stack) Containers() map[string]*container.Container {
 	out := map[string]*container.Container{}
@@ -60,6 +64,9 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 	}
 	if network == "pod" {
 		cfg.Pod = s.File.Name
+		if s.networked() {
+			cfg.Network = "pasta"
+		}
 	}
 	entrypoint, cmd := ic.Entrypoint, ic.Cmd
 	if len(svc.Entrypoint) > 0 {
@@ -74,6 +81,11 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 	}
 	if svc.Workdir != "" {
 		cfg.WorkDir = svc.Workdir
+	}
+	cfg.Healthcheck = ic.Healthcheck
+	if r := svc.Ready; r.Cmd != "" {
+		cfg.Healthcheck = &image.Healthcheck{Test: []string{"CMD-SHELL", r.Cmd}, Interval: r.Interval,
+			Timeout: r.Timeout, StartPeriod: r.StartPeriod, Retries: r.Retries}
 	}
 
 	keys := make([]string, 0, len(svc.Env))
@@ -109,10 +121,17 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 			return cfg, err
 		}
 	}
-	for other := range s.File.Services {
-		cfg.ExtraHosts = append(cfg.ExtraHosts, other+":127.0.0.1")
+	if cfg.Network == "pasta" {
+		if cfg.Networks, err = s.attachments(name); err != nil {
+			return cfg, err
+		}
+		cfg.ExtraHosts = s.networkHosts(name)
+	} else {
+		for other := range s.File.Services {
+			cfg.ExtraHosts = append(cfg.ExtraHosts, other+":127.0.0.1")
+		}
+		sort.Strings(cfg.ExtraHosts)
 	}
-	sort.Strings(cfg.ExtraHosts)
 
 	data, _ := json.Marshal(cfg)
 	sum := sha256.Sum256(data)

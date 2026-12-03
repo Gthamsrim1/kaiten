@@ -81,8 +81,10 @@ func RemovePod(name string) {
 	os.Remove(podPath(name))
 }
 
-func pastaPid(name string) int {
-	data, err := os.ReadFile(pastaPidPath(name))
+func pastaPid(name string) int { return pastaPidAt(pastaPidPath(name)) }
+
+func pastaPidAt(file string) int {
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return 0
 	}
@@ -108,14 +110,16 @@ func exited(pid int) bool {
 	return i < 0 || i+2 >= len(stat) || stat[i+2] == 'Z' || stat[i+2] == 'X'
 }
 
-func stopPasta(name string) {
-	if pid := pastaPid(name); pid > 0 {
+func stopPasta(name string) { StopPasta(pastaPidPath(name)) }
+
+func StopPasta(pidFile string) {
+	if pid := pastaPidAt(pidFile); pid > 0 {
 		syscall.Kill(pid, syscall.SIGTERM)
 		for i := 0; i < 50 && !exited(pid); i++ {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	os.Remove(pastaPidPath(name))
+	os.Remove(pidFile)
 }
 
 func RepairPod(p *Pod, ports []container.Port) (string, error) {
@@ -134,6 +138,15 @@ func RepairPod(p *Pod, ports []container.Port) (string, error) {
 	}
 	p.Ports = ports
 	return why, home.WriteJSON(podPath(p.Name), p)
+}
+
+func StopPodNetwork(p *Pod) error {
+	stopPasta(p.Name)
+	if p.Ports == nil {
+		return nil
+	}
+	p.Ports = nil
+	return home.WriteJSON(podPath(p.Name), p)
 }
 
 func PodMain() error {
@@ -158,6 +171,10 @@ func startInPod(cmd *exec.Cmd, c *container.Container) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return startJoined(cmd, c, p.Pid, p.Full, c.Config.Network == "pod")
+}
+
+func startJoined(cmd *exec.Cmd, c *container.Container, target int, full, joinNet bool) (*os.File, error) {
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -175,11 +192,13 @@ func startInPod(cmd *exec.Cmd, c *container.Container) (*os.File, error) {
 		return nil, err
 	}
 	cmd.Path = nsenter
-	cmd.Args = append([]string{"nsenter", "--target", strconv.Itoa(p.Pid), "--user", "--net",
-		"--preserve-credentials", "--", "unshare", "--mount", "--propagation", "private", self},
+	ns := []string{"nsenter", "--target", strconv.Itoa(target), "--user"}
+	if joinNet {
+		ns = append(ns, "--net")
+	}
+	cmd.Args = append(append(ns, "--preserve-credentials", "--", "unshare", "--mount", "--propagation", "private", self),
 		cmd.Args[1:]...)
-	full := map[bool]string{true: "1", false: "0"}[p.Full]
-	cmd.Env = append(cmd.Environ(), mappedEnv+"="+full)
+	cmd.Env = append(cmd.Environ(), mappedEnv+"="+map[bool]string{true: "1", false: "0"}[full])
 	cmd.ExtraFiles = []*os.File{devnull, readyW}
 	if err := cmd.Start(); err != nil {
 		readyR.Close()

@@ -93,7 +93,14 @@ func cmdPush(args []string) {
 }
 
 func cmdCommit(args []string) {
-	rest := newCommand("commit", "CONTAINER [REPOSITORY[:TAG]]").parse(args)
+	cmd := newCommand("commit", "[OPTIONS] CONTAINER [REPOSITORY[:TAG]]")
+	var changes image.Changes
+	lines := cmd.list("c,change", "apply a Dockerfile instruction: CMD, ENTRYPOINT, ENV, EXPOSE, LABEL, USER, VOLUME, WORKDIR, STOPSIGNAL")
+	cmd.StringVar(&changes.Comment, "m", "", "commit message")
+	cmd.StringVar(&changes.Comment, "message", "", "commit message")
+	cmd.StringVar(&changes.Author, "a", "", "author")
+	cmd.StringVar(&changes.Author, "author", "", "author")
+	rest := cmd.parse(args)
 	if len(rest) < 1 || len(rest) > 2 {
 		fatalf("commit requires a container and an optional name")
 	}
@@ -105,7 +112,14 @@ func cmdCommit(args []string) {
 	if len(rest) == 2 {
 		tag = rest[1]
 	}
-	id, err := runtime.Commit(c, tag)
+	changes.Lines = *lines
+	cfg := image.Config{}
+	for _, l := range changes.Lines {
+		if err := image.ApplyChange(&cfg, l); err != nil {
+			fatal(err)
+		}
+	}
+	id, err := runtime.Commit(c, tag, changes)
 	if err != nil {
 		fatal(err)
 	}
