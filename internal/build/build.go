@@ -138,6 +138,9 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 		if step.Run != "" || step.Copy != "" || step.Workdir != "" {
 			n++
 			row = b.board.Add(fmt.Sprintf("[%s%d/%d] %s", label, n, total, describe(step)), "")
+			if m := fromFlag.FindStringSubmatch(step.Copy); m != nil && b.recipe(m[1]) != nil {
+				b.nested(m[1])
+			}
 			row.Start("")
 		}
 		cached, err := b.step(st, step, ctx, row)

@@ -78,7 +78,7 @@ func plainLine(style Style, r *Row, event string) string {
 			return ""
 		}
 		who := ""
-		if event != "start" && r.b.busy(r) {
+		if event != "start" && (r.b.busy(r) || r.b.last != r) {
 			who = tag(r.name) + " "
 		}
 		switch {

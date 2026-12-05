@@ -32,6 +32,10 @@ type Store struct {
 	queue   chan pending
 	wg      sync.WaitGroup
 	werr    atomic.Pointer[error]
+
+	inQueue    map[[32]byte]struct{}
+	staged     []staged
+	publishing sync.Mutex
 }
 
 type pending struct {
@@ -270,7 +274,7 @@ func (s *Store) TrimWhenIdle(every time.Duration, release func()) {
 }
 
 func (s *Store) PutAsync(h [32]byte, data []byte) {
-	if s.Has(h) {
+	if s.Has(h) || s.queued(h) {
 		counters.reused.Add(1)
 		counters.reusedBytes.Add(int64(len(data)))
 		return
@@ -280,7 +284,7 @@ func (s *Store) PutAsync(h [32]byte, data []byte) {
 		for range min(runtime.GOMAXPROCS(0), 8) {
 			go func() {
 				for p := range s.queue {
-					if err := s.PutHashed(p.h, *p.data); err != nil {
+					if err := s.stage(p.h, *p.data); err != nil {
 						s.werr.CompareAndSwap(nil, &err)
 					}
 					writeBufs.Put(p.data)
@@ -297,22 +301,18 @@ func (s *Store) PutAsync(h [32]byte, data []byte) {
 
 func (s *Store) Flush() error {
 	s.wg.Wait()
+	var failed error
 	if err := s.werr.Load(); err != nil {
-		return *err
+		failed = *err
 	}
-	return nil
+	return s.publish(failed)
 }
 
 func (s *Store) Sync() error {
 	if err := s.Flush(); err != nil {
 		return err
 	}
-	f, err := os.Open(s.dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return unix.Syncfs(int(f.Fd()))
+	return s.syncfs()
 }
 
 func (s *Store) Walk(fn func(h [32]byte, size int64) error) error {

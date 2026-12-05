@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
@@ -21,6 +24,7 @@ func FromUpper(root string, st *cas.Store) ([]Entry, error) { return fromDir(roo
 
 func fromDir(root string, st *cas.Store, overlay bool) ([]Entry, error) {
 	var entries []Entry
+	var files []int
 	seen := map[uint64]string{}
 
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -68,15 +72,7 @@ func fromDir(root string, st *cas.Store, overlay bool) ([]Entry, error) {
 			}
 			seen[sys.Ino] = e.Path
 			e.Kind = Reg
-			f, err := os.Open(p)
-			if err != nil {
-				return err
-			}
-			e.Chunks, e.Size, err = storeChunks(f, st)
-			f.Close()
-			if err != nil {
-				return err
-			}
+			files = append(files, len(entries))
 		case syscall.S_IFCHR:
 			e.Kind = Char
 			if overlay && sys.Rdev == 0 {
@@ -101,6 +97,9 @@ func fromDir(root string, st *cas.Store, overlay bool) ([]Entry, error) {
 		entries = append(entries, e)
 		return nil
 	})
+	if err == nil {
+		err = chunkFiles(root, entries, files, st)
+	}
 	if ferr := st.Flush(); err == nil {
 		err = ferr
 	}
@@ -123,4 +122,36 @@ func readXattrs(p string) map[string][]byte {
 		}
 	}
 	return out
+}
+
+func chunkFiles(root string, entries []Entry, files []int, st *cas.Store) error {
+	var next atomic.Int64
+	var failed atomic.Pointer[error]
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(files)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for failed.Load() == nil {
+				k := int(next.Add(1)) - 1
+				if k >= len(files) {
+					return
+				}
+				e := &entries[files[k]]
+				f, err := os.Open(filepath.Join(root, filepath.FromSlash(e.Path)))
+				if err == nil {
+					e.Chunks, e.Size, err = storeChunks(f, st)
+					f.Close()
+				}
+				if err != nil {
+					failed.CompareAndSwap(nil, &err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := failed.Load(); err != nil {
+		return *err
+	}
+	return nil
 }

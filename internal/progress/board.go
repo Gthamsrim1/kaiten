@@ -65,6 +65,8 @@ type Board struct {
 	result  State
 	summary string
 	after   []string
+	held    *strings.Builder
+	last    *Row
 }
 
 func IsTTY(w io.Writer) (int, bool) {
@@ -79,15 +81,33 @@ func IsTTY(w io.Writer) (int, bool) {
 }
 
 func New(out io.Writer, style Style, title string) *Board {
-	b := &Board{out: out, style: style, title: title, start: time.Now(), result: Running}
+	b := Held(out, style, title)
+	b.Show()
+	return b
+}
+
+func Held(out io.Writer, style Style, title string) *Board {
+	b := &Board{out: out, style: style, title: title, start: time.Now(), result: Running, held: &strings.Builder{}}
 	b.fd, b.tty = IsTTY(out)
+	return b
+}
+
+func (b *Board) Show() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held == nil {
+		return
+	}
+	buffered := b.held.String()
+	b.held = nil
+	if !b.tty && b.title != "" {
+		fmt.Fprintln(b.out, "⟳ "+b.title)
+	}
+	fmt.Fprint(b.out, buffered)
 	if b.tty {
 		b.stop, b.stopped = make(chan struct{}), make(chan struct{})
 		go b.loop()
-	} else if title != "" {
-		fmt.Fprintln(out, "⟳ "+title)
 	}
-	return b
 }
 
 func (b *Board) TTY() bool { return b.tty }
@@ -149,6 +169,9 @@ func (r *Row) Log(line string) {
 	prefix := "  │ "
 	if r.b.busy(r) {
 		prefix += tag(r.name) + " "
+	}
+	if !r.b.tty && r.b.style == Build {
+		r.b.last = r
 	}
 	r.b.mu.Unlock()
 	if !r.b.tty && r.b.style == Build {
@@ -217,6 +240,7 @@ func (b *Board) Done(ok bool, summary string, after ...string) {
 }
 
 func (b *Board) Stop() {
+	b.Show()
 	if b.tty {
 		close(b.stop)
 		<-b.stopped
@@ -236,6 +260,10 @@ func (b *Board) Stop() {
 func (b *Board) Printf(format string, args ...any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.held != nil {
+		fmt.Fprintf(b.held, format, args...)
+		return
+	}
 	if b.tty {
 		b.clear()
 	}
@@ -245,6 +273,10 @@ func (b *Board) Printf(format string, args ...any) {
 func (b *Board) write(s string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.held != nil {
+		b.held.WriteString(s)
+		return
+	}
 	fmt.Fprint(b.out, s)
 }
 
@@ -258,7 +290,7 @@ func (b *Board) emit(r *Row, event string) {
 		b.mu.Unlock()
 		return
 	}
-	r.printed = line
+	r.printed, b.last = line, r
 	b.mu.Unlock()
 	b.write(line + "\n")
 }

@@ -39,22 +39,32 @@ func (s *Stack) Up(noCache bool) error {
 	if err != nil {
 		return err
 	}
-	if err := s.pullMissing(order); err != nil {
-		return err
+	var builds []string
+	for _, name := range order {
+		if s.File.Images[s.File.Services[name].Image] != nil {
+			builds = append(builds, name)
+		}
 	}
+	waitPulls := s.pullMissing(order, len(builds) > 0)
 
 	b := s.Builder(noCache)
 	images := map[string]*image.Image{}
+	for _, name := range builds {
+		img, err := b.Build(s.File.Services[name].Image)
+		if err != nil {
+			waitPulls()
+			return fmt.Errorf("failed to solve: %w", err)
+		}
+		images[name] = img
+	}
+	if err := waitPulls(); err != nil {
+		return err
+	}
 	for _, name := range order {
-		svc := s.File.Services[name]
-		if s.File.Images[svc.Image] != nil {
-			img, err := b.Build(svc.Image)
-			if err != nil {
-				return fmt.Errorf("failed to solve: %w", err)
+		if images[name] == nil {
+			if images[name], err = image.Get(s.File.Services[name].Image); err != nil {
+				return err
 			}
-			images[name] = img
-		} else if images[name], err = image.Get(svc.Image); err != nil {
-			return err
 		}
 	}
 
@@ -175,7 +185,7 @@ func (s *Stack) upService(name string, img *image.Image, network string, c *cont
 	return nil
 }
 
-func (s *Stack) pullMissing(order []string) error {
+func (s *Stack) pullMissing(order []string, overlapped bool) func() error {
 	var missing []string
 	seen := map[string]bool{}
 	for _, name := range order {
@@ -189,23 +199,38 @@ func (s *Stack) pullMissing(order []string) error {
 		}
 	}
 	if len(missing) == 0 {
-		return nil
+		return func() error { return nil }
 	}
-	board := progress.New(s.Out, progress.Compose, "pull images for "+s.File.Name)
-	defer board.Stop()
+	board := progress.Held(s.Out, progress.Compose, "pull images for "+s.File.Name)
+	done := make(chan error, 1)
+	go func() { done <- s.pull(board, missing, overlapped) }()
+	if !overlapped {
+		board.Show()
+	}
+	return func() error {
+		board.Show()
+		err := <-done
+		board.Stop()
+		return err
+	}
+}
+
+func (s *Stack) pull(board *progress.Board, missing []string, overlapped bool) error {
 	before, start, failed := cas.Counters(), time.Now(), false
 	defer func() {
 		if failed {
 			return
 		}
 		st := cas.Counters().Since(before)
-		summary := fmt.Sprintf("pulled %d %s · %s fetched · %s new on disk · %s", len(missing), plural(len(missing), "image", "images"),
-			progress.Human(board.Fetched()), progress.Human(st.Written), progress.Seconds(time.Since(start)))
+		summary := fmt.Sprintf("pulled %d %s · %s fetched", len(missing), plural(len(missing), "image", "images"), progress.Human(board.Fetched()))
 		var extra []string
-		if st.ReusedBytes > 0 {
-			extra = append(extra, fmt.Sprintf("   %s was already stored and reused", progress.Human(st.ReusedBytes)))
+		if !overlapped {
+			summary += " · " + progress.Human(st.Written) + " new on disk"
+			if st.ReusedBytes > 0 {
+				extra = append(extra, fmt.Sprintf("   %s was already stored and reused", progress.Human(st.ReusedBytes)))
+			}
 		}
-		board.Done(true, summary, extra...)
+		board.Done(true, summary+" · "+progress.Seconds(time.Since(start)), extra...)
 	}()
 	rows := map[string]*progress.Row{}
 	for _, name := range missing {

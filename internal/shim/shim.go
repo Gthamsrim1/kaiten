@@ -28,7 +28,7 @@ import (
 
 func Main(id string) int {
 	unix.Prctl(unix.PR_SET_THP_DISABLE, 1, 0, 0, 0)
-	debug.SetMemoryLimit(96 << 20)
+	debug.SetMemoryLimit(shimHeadroom)
 	debug.SetGCPercent(-1)
 	if p := os.Getenv("KAITEN_SHIM_PROFILE"); p != "" {
 		if f, err := os.Create(p); err == nil {
@@ -78,6 +78,15 @@ func Main(id string) int {
 	return 125
 }
 
+func fitMemoryLimit() {
+	goruntime.GC()
+	var m goruntime.MemStats
+	goruntime.ReadMemStats(&m)
+	debug.SetMemoryLimit(shimHeadroom + int64(m.HeapAlloc))
+}
+
+const shimHeadroom = 96 << 20
+
 func run(c *container.Container, full bool, notify func(error)) (int, error) {
 	attached := os.Getenv("KAITEN_ATTACHED") == "1"
 	rootfs, err := mountRootfs(c, full)
@@ -96,6 +105,7 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	fitMemoryLimit()
 	os.Remove(container.Dir(c.ID, "stopped"))
 
 	for {

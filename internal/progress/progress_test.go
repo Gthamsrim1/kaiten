@@ -199,3 +199,36 @@ func TestClamp(t *testing.T) {
 		t.Error("final frame trimmed")
 	}
 }
+
+func TestHeldWritesNothingUntilShown(t *testing.T) {
+	var out bytes.Buffer
+	b := Held(&out, Compose, "pull images for app")
+	r := b.Add("db", "")
+	r.Start("pulling")
+	r.Finish(Done, "pulled")
+	b.Printf("note\n")
+	if out.Len() != 0 {
+		t.Fatalf("held board wrote %q", out.String())
+	}
+	b.Show()
+	b.Done(true, "pulled 1 image")
+	b.Stop()
+	got := out.String()
+	if !strings.HasPrefix(got, "⟳ pull images for app\n") || !strings.Contains(got, "note\n") || !strings.Contains(got, "pulled 1 image") {
+		t.Fatalf("unexpected output after Show:\n%s", got)
+	}
+}
+
+func TestPlainTagsLineAfterAnotherRow(t *testing.T) {
+	var out bytes.Buffer
+	b := New(&out, Build, "")
+	broken := b.Add("[broken 2/2] RUN exit 3", "")
+	broken.Start("")
+	slow := b.Add("[slow 2/2] RUN sleep 60", "")
+	slow.Start("")
+	broken.Finish(Failed, "exited with code 3")
+	slow.Finish(Failed, "cancelled")
+	if !strings.Contains(out.String(), "  ✕ [slow 2/2] cancelled\n") {
+		t.Errorf("cancel line not attributed:\n%s", out.String())
+	}
+}
