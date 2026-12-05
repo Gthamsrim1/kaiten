@@ -7,6 +7,7 @@ package cas
 import (
 	"bytes"
 	"crypto/sha256"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -36,5 +37,39 @@ func TestPutAsyncPublishesOnlyOnFlush(t *testing.T) {
 	}
 	if tmps, _ := filepath.Glob(filepath.Join(s.dir, "*", ".tmp-*")); len(tmps) != 0 {
 		t.Fatalf("staged files left after Flush: %v", tmps)
+	}
+}
+
+func TestSameChunkFromTwoStoresIsCountedOnce(t *testing.T) {
+	dir := t.TempDir()
+	a, _ := Open(dir)
+	b, _ := Open(dir)
+	if n, err := a.Usage(); err != nil || n != 0 {
+		t.Fatalf("empty store usage %d, %v", n, err)
+	}
+	data := bytes.Repeat([]byte("shared"), 1000)
+	h := sha256.Sum256(data)
+	a.PutAsync(h, data)
+	b.PutAsync(h, data)
+	a.wg.Wait()
+	b.wg.Wait()
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutHashed(h, data); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(a.path(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := a.Usage(); n != info.Size() {
+		t.Fatalf("usage %d after writing one %d-byte chunk from two stores", n, info.Size())
+	}
+	if tmps, _ := filepath.Glob(filepath.Join(dir, "*", ".tmp-*")); len(tmps) != 0 {
+		t.Fatalf("staged files left: %v", tmps)
 	}
 }

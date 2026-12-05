@@ -14,7 +14,7 @@ Kaiten is a daemonless, rootless container engine that runs Docker images. It ru
 
 It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker and Podman are still faster at the first full read of a large file in a fresh container, and Podman uses less memory per running container (see below).
 
-> **Project Status:** Beta (v0.6.2)
+> **Project Status:** Beta (v0.6.3)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
@@ -67,7 +67,7 @@ With a package manager, which also installs the dependencies and keeps kaiten up
 | mise, eget, ubi | `mise use -g ubi:Gthamsrim1/kaiten`, `eget Gthamsrim1/kaiten` |
 | Go | `CGO_ENABLED=0 go install github.com/Gthamsrim1/kaiten/cmd/kaiten@latest` |
 | From Docker | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` |
-| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.6.2` |
+| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.6.3` |
 | Dev containers | `"features": {"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}}` |
 
 Each release publishes to all of these automatically, except Alpine, which needs the package from the release page until it is accepted into aports. Releases are signed with the key in [packaging/kaiten-release.asc](packaging/kaiten-release.asc). [packaging/README.md](packaging/README.md) covers how they are built and how to package kaiten for a distribution.

@@ -62,7 +62,7 @@ func GC() (GCResult, error) {
 		}
 	}
 	_, freed := st.RemoveTemp()
-	res.Freed += freed
+	res.Freed += freed + pruneIndexes()
 	for h := range used {
 		delete(candidates, h)
 	}

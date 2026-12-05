@@ -128,3 +128,32 @@ func TestFollowSeesNewLinesAndRotation(t *testing.T) {
 	for range got {
 	}
 }
+
+func TestOneLargeWriteStaysWithinTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.log")
+	w, _ := Open(path, 4096, 2)
+	var b strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&b, "line%d\n", i)
+	}
+	w.Stream("stdout").Write([]byte(b.String()))
+	w.Close()
+	files := Files(path)
+	if len(files) != 2 {
+		t.Fatalf("kept %d files: %v", len(files), files)
+	}
+	for _, f := range files {
+		if st, _ := os.Stat(f); st.Size() > 4096 {
+			t.Errorf("%s is %d bytes, limit 4096", f, st.Size())
+		}
+	}
+	all := collect(t, path, Options{Tail: -1})
+	if len(all) == 0 || string(all[len(all)-1].Line) != "line399" || all[0].Partial {
+		t.Errorf("lines after rotation: %d, last %q", len(all), all[len(all)-1].Line)
+	}
+	for _, e := range all {
+		if !strings.HasPrefix(string(e.Line), "line") {
+			t.Fatalf("split inside a line: %q", e.Line)
+		}
+	}
+}

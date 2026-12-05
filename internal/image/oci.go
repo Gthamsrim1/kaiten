@@ -12,6 +12,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
@@ -106,6 +107,26 @@ type Blob struct {
 
 func indexPath(kind, digest string) string {
 	return home.Path("layers", kind, hexOf(digest))
+}
+
+func pruneIndexes() (freed int64) {
+	for _, kind := range []string{"blobs", "by-diff"} {
+		paths, _ := filepath.Glob(home.Path("layers", kind, "*"))
+		for _, p := range paths {
+			digest := "sha256:" + filepath.Base(p)
+			if kind == "by-diff" {
+				data, _ := os.ReadFile(p)
+				digest = string(data)
+			}
+			if HasLayer(digest) {
+				continue
+			}
+			if info, err := os.Stat(p); err == nil && os.Remove(p) == nil {
+				freed += info.Size()
+			}
+		}
+	}
+	return freed
 }
 
 func RememberDiffID(diffID, digest string) {

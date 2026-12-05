@@ -5,6 +5,7 @@
 package cas
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -85,10 +86,10 @@ func (s *Store) publish(failed error) error {
 				c := list[k]
 				if failed != nil {
 					os.Remove(c.tmp)
-				} else if err := os.Rename(c.tmp, s.path(c.h)); err != nil {
+				} else if added, err := place(c.tmp, s.path(c.h)); err != nil {
 					os.Remove(c.tmp)
 					first.CompareAndSwap(nil, &err)
-				} else {
+				} else if added {
 					total.Add(c.size)
 				}
 			}
@@ -105,6 +106,17 @@ func (s *Store) publish(failed error) error {
 		return *err
 	}
 	return nil
+}
+
+func place(tmp, final string) (bool, error) {
+	err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, final, unix.RENAME_NOREPLACE)
+	switch {
+	case errors.Is(err, unix.EEXIST):
+		return false, os.Remove(tmp)
+	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS):
+		return true, os.Rename(tmp, final)
+	}
+	return err == nil, err
 }
 
 func (s *Store) syncfs() error {

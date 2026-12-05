@@ -124,11 +124,11 @@ func (s *Store) PutHashed(h [32]byte, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
-		return err
+	added, err := place(tmp.Name(), p)
+	if added {
+		s.addUsage(int64(len(enc)))
 	}
-	s.addUsage(int64(len(enc)))
-	return nil
+	return err
 }
 
 func (s *Store) ReadAt(h [32]byte, size uint32, off int64, dst []byte) (int, error) {

@@ -88,14 +88,31 @@ func (s *stream) Write(p []byte) (int, error) {
 func (w *Writer) write(b []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.size > 0 && w.size+int64(len(b)) > w.max {
-		if err := w.rotate(); err != nil {
+	for len(b) > 0 {
+		part := b
+		if room := w.max - w.size; int64(len(b)) > room {
+			cut := bytes.LastIndexByte(b[:max(room, 0)], '\n') + 1
+			if cut == 0 && w.size > 0 {
+				if err := w.rotate(); err != nil {
+					return err
+				}
+				continue
+			}
+			if cut == 0 {
+				if cut = bytes.IndexByte(b, '\n') + 1; cut == 0 {
+					cut = len(b)
+				}
+			}
+			part = b[:cut]
+		}
+		n, err := w.f.Write(part)
+		w.size += int64(n)
+		if err != nil {
 			return err
 		}
+		b = b[len(part):]
 	}
-	n, err := w.f.Write(b)
-	w.size += int64(n)
-	return err
+	return nil
 }
 
 func (w *Writer) rotate() error {

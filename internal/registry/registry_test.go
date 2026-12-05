@@ -286,3 +286,42 @@ func TestCredentialsSkipDockerTokenEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneDropsLayerRecordsOfRemovedImages(t *testing.T) {
+	setup(t)
+	f := newFake(t, "bearer")
+	f.user = ""
+	publish(t, f, "team/keep", "keep", map[string]string{"keep": "kept layer"})
+	publish(t, f, "team/drop", "drop", map[string]string{"drop": "dropped layer"})
+	keep, err := Pull(f.host()+"/team/keep:keep", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop, err := Pull(f.host()+"/team/drop:drop", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := func(kind string) int {
+		paths, _ := filepath.Glob(filepath.Join(os.Getenv("KAITEN_ROOT"), "layers", kind, "*"))
+		return len(paths)
+	}
+	if records("blobs") != 2 || records("by-diff") != 2 {
+		t.Fatalf("after two pulls: %d blob and %d diff records", records("blobs"), records("by-diff"))
+	}
+
+	image.Untag(f.host() + "/team/drop:drop")
+	image.Remove(drop.ID)
+	if _, err := image.GC(); err != nil {
+		t.Fatal(err)
+	}
+	if records("blobs") != 1 || records("by-diff") != 1 {
+		t.Errorf("after prune: %d blob and %d diff records, want 1 each", records("blobs"), records("by-diff"))
+	}
+	b, ok := image.PushedBlob(keep.Layers[0])
+	if !ok {
+		t.Fatal("prune dropped the blob record of a kept image")
+	}
+	if _, ok := image.LayerByDiffID(b.DiffID); !ok {
+		t.Error("prune dropped the diff record of a kept image")
+	}
+}
