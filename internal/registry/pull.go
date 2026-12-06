@@ -79,7 +79,9 @@ func displayName(name string) string {
 	return name
 }
 
-func Pull(name string, out io.Writer) (*image.Image, error) {
+func Pull(name string, out io.Writer) (*image.Image, error) { return pull(name, out, false) }
+
+func pull(name string, out io.Writer, lazy bool) (*image.Image, error) {
 	ref, err := image.ParseRef(name)
 	if err != nil {
 		return nil, err
@@ -87,7 +89,7 @@ func Pull(name string, out io.Writer) (*image.Image, error) {
 	before := cas.Counters()
 	start := time.Now()
 	v := progress.NewPullView(out, "pull "+ref.Name())
-	img, digest, fresh, err := PullWith(name, v)
+	img, digest, fresh, err := pullWith(name, v, lazy)
 	if err != nil {
 		v.Done(false, "could not pull "+ref.Name()+": "+err.Error())
 		v.Stop()
@@ -123,6 +125,10 @@ func shortDigest(d string) string {
 }
 
 func PullWith(name string, rep Reporter) (img *image.Image, digest string, fresh bool, err error) {
+	return pullWith(name, rep, false)
+}
+
+func pullWith(name string, rep Reporter, lazy bool) (img *image.Image, digest string, fresh bool, err error) {
 	unlock, err := home.RLock("store")
 	if err != nil {
 		return nil, "", false, err
@@ -134,6 +140,7 @@ func PullWith(name string, rep Reporter) (img *image.Image, digest string, fresh
 			return nil, "", false, perr
 		}
 		for _, c := range clients(ref) {
+			c.lazy = lazy
 			if img, digest, fresh, err = c.pull(ref, rep); err == nil {
 				return img, digest, fresh, nil
 			}
@@ -155,6 +162,9 @@ func (c *Client) pull(ref image.Ref, rep Reporter) (*image.Image, string, bool, 
 
 	fresh := false
 	img, err := image.Get(m.Config.Digest)
+	if err == nil && !c.lazy {
+		err = image.Complete(img)
+	}
 	if err != nil {
 		if img, err = c.fetchImage(m, rep); err != nil {
 			return nil, "", false, err
@@ -258,14 +268,27 @@ func (c *counter) Read(p []byte) (int, error) {
 }
 
 func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *progress.Layer) (int64, error) {
+	if c.lazy && image.IsPartial(d.Digest) {
+		entries, err := layer.Load(image.PartialPath(d.Digest))
+		row.Exists()
+		return layer.Size(entries), err
+	}
 	if image.HasLayer(d.Digest) {
 		entries, err := layer.Load(image.LayerPath(d.Digest))
 		row.Exists()
 		return layer.Size(entries), err
 	}
+	var cl *chunkIndex
 	if isChunked(d) && diffID != "" {
-		if n, err := c.fetchChunked(d, diffID, st, row); err == nil {
-			return n, nil
+		if cl, _ = c.chunkedIndex(d, st); cl != nil && c.lazy {
+			if n, err := c.savePartial(d, diffID, cl, row); err == nil {
+				return n, nil
+			}
+		}
+		if cl != nil && cl.worthRanges() {
+			if n, err := c.fetchChunked(d, diffID, cl, st, row); err == nil {
+				return n, nil
+			}
 		}
 	}
 
@@ -282,7 +305,9 @@ func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *pro
 		return 0, err
 	}
 	defer r.Close()
-	entries, err := layer.FromTar(r, st)
+	ahead := layer.ReadAhead(r)
+	entries, err := layer.FromTar(ahead, st)
+	ahead.Close()
 	if err != nil {
 		return 0, err
 	}
@@ -294,6 +319,9 @@ func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *pro
 		return 0, fmt.Errorf("digest mismatch: got %s", got)
 	}
 
+	if cl != nil {
+		cl.remember(entries, st)
+	}
 	row.Done()
 	return layer.Size(entries), layer.Save(image.LayerPath(d.Digest), entries)
 }

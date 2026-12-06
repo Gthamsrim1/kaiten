@@ -1,36 +1,36 @@
 # pull
 
-_2026-12-02T13:02Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.4.0_
+_2026-12-06T15:36Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.7.0_
 
 ## Cold pull (network-bound; one run each)
 
 | image | kaiten | docker | docker-rootless | podman | kaiten disk after (MB, cumulative) |
 |---|---:|---:|---:|---:|---:|
-| alpine | 3.0 | 4.5 | 4.4 | 4.0 | 3.8 |
-| nginx:alpine | 5.5 | 15.8 | 10.1 | 7.5 | 28.7 |
-| python:3-alpine | 5.0 | 14.8 | 4.6 | 8.3 | 43.0 |
-| redis:alpine | 8.0 | 12.4 | 16.7 | 10.3 | 80.6 |
-| postgres:16-alpine | 12.5 | 16.7 | 20.9 | 15.0 | 191.8 |
-| node:22-alpine | 6.8 | 12.2 | 13.9 | 10.6 | 248.6 |
-| **total** | 40.8 | 76.4 | 70.6 | 55.7 |  |
+| alpine | 6.0 | 15.5 | 5.6 | 5.1 | 3.9 |
+| nginx:alpine | 5.6 | 12.4 | 10.6 | 12.8 | 32.3 |
+| python:3-alpine | 9.9 | 18.9 | 9.3 | 3.1 | 46.6 |
+| redis:alpine | 8.4 | 22.6 | 13.6 | 10.1 | 84.4 |
+| postgres:16-alpine | 16.4 | 25.1 | 26.3 | 25.6 | 195.5 |
+| node:22-alpine | 13.0 | 4.5 | 31.2 | 16.5 | 253.3 |
+| **total** | 59.4 | 98.9 | 96.6 | 73.3 |  |
 
 ## Disk usage for all 6 images
 
 | | MB |
 |---|---:|
-| uncompressed image size (sum) | 689.3 |
-| kaiten on disk (apparent bytes) | 248.6 |
-| kaiten on disk (allocated blocks) | 283.4 |
-| kaiten chunk objects | 247.8 |
-| kaiten layer + image metadata | 0.8 |
-| docker, added by these pulls (`system df`, shared layers counted once) | 606.0 |
-| docker-rootless, added by these pulls (`system df`, shared layers counted once) | 606.0 |
-| podman, added by these pulls (`system df`, shared layers counted once) | 665.9 |
+| uncompressed image size (sum) | 695.1 |
+| kaiten on disk (apparent bytes) | 253.3 |
+| kaiten on disk (allocated blocks) | 288.6 |
+| kaiten chunk objects | 252.4 |
+| kaiten layer + image metadata | 0.9 |
+| docker, added by these pulls (`system df`, shared layers counted once) | 510.5 |
+| docker-rootless, added by these pulls (`system df`, shared layers counted once) | 671.0 |
+| podman, added by these pulls (`system df`, shared layers counted once) | 626.6 |
 
-Chunk objects: 14115, layers: 31
+Chunk objects: 14281, layers: 33
 
 ## Removing every image and reclaiming space
 
-● freed 260.7 MB · 30 layers, 14115 chunks no longer shared by anything
+● freed 265.6 MB · 31 layers, 14281 chunks no longer shared by anything
 
-kaiten rmi + GC of all images: 364 ms; left on disk: 0.0 MB
+kaiten rmi + GC of all images: 466 ms; left on disk: 0.0 MB

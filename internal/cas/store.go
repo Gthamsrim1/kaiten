@@ -30,7 +30,7 @@ type Store struct {
 
 	writers sync.Once
 	queue   chan pending
-	wg      sync.WaitGroup
+	wg      pendingWrites
 	werr    atomic.Pointer[error]
 
 	inQueue    map[[32]byte]struct{}

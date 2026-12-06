@@ -94,7 +94,7 @@ func Remove(id string) error {
 func Tree(img *Image) (*layer.Node, error) {
 	stack := make([][]layer.Entry, 0, len(img.Layers))
 	for _, d := range img.Layers {
-		entries, err := layer.Load(LayerPath(d))
+		entries, err := loadLayer(d)
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", ShortID(d), err)
 		}

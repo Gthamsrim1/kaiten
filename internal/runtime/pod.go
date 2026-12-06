@@ -17,6 +17,7 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
+	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/pid1"
 )
 
@@ -171,6 +172,12 @@ func startInPod(cmd *exec.Cmd, c *container.Container) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.Config.Network == "pod" {
+		_, noPasta := os.Stat(pastaPidPath(p.Name))
+		if err := image.CompleteBeforeJoin(c.Config.ImageID, noPasta == nil); err != nil {
+			return nil, err
+		}
+	}
 	return startJoined(cmd, c, p.Pid, p.Full, c.Config.Network == "pod")
 }
 
@@ -199,7 +206,7 @@ func startJoined(cmd *exec.Cmd, c *container.Container, target int, full, joinNe
 	cmd.Args = append(append(ns, "--preserve-credentials", "--", "unshare", "--mount", "--propagation", "private", self),
 		cmd.Args[1:]...)
 	cmd.Env = append(cmd.Environ(), mappedEnv+"="+map[bool]string{true: "1", false: "0"}[full])
-	cmd.ExtraFiles = []*os.File{devnull, readyW}
+	cmd.ExtraFiles = append([]*os.File{devnull, readyW}, cmd.ExtraFiles...)
 	if err := cmd.Start(); err != nil {
 		readyR.Close()
 		return nil, err

@@ -17,11 +17,17 @@ import (
 
 type Options struct {
 	Squash bool
+	Remote Remote
+}
+
+type Remote interface {
+	Open(e *layer.Entry)
+	ReadAt(e *layer.Entry, dst []byte, off int64) (int, error)
 }
 
 func Mount(dir string, root *layer.Node, st *cas.Store, opts Options) (*fuse.Server, error) {
 	forever := 24 * time.Hour
-	b := &builder{st: st, squash: opts.Squash, inodes: map[*layer.Entry]*fs.Inode{}, links: map[*layer.Entry]uint32{}}
+	b := &builder{st: st, squash: opts.Squash, remote: opts.Remote, inodes: map[*layer.Entry]*fs.Inode{}, links: map[*layer.Entry]uint32{}}
 	layer.Walk(root, "", func(_ string, n *layer.Node) { b.links[n.Entry]++ })
 
 	top := &rootNode{node: b.newNode(root.Entry)}
@@ -56,6 +62,7 @@ func (r *rootNode) OnAdd(ctx context.Context) { r.onAdd(ctx) }
 type builder struct {
 	st     *cas.Store
 	squash bool
+	remote Remote
 	ino    uint64
 	inodes map[*layer.Entry]*fs.Inode
 	links  map[*layer.Entry]uint32
@@ -63,6 +70,9 @@ type builder struct {
 
 func (b *builder) newNode(e *layer.Entry) *node {
 	n := &node{e: e, st: b.st, squash: b.squash, nlink: b.links[e]}
+	if e.IsRemote() {
+		n.remote = b.remote
+	}
 	var off int64
 	for _, c := range e.Chunks {
 		n.offs = append(n.offs, off)

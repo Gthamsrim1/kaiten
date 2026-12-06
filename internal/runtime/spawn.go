@@ -38,7 +38,7 @@ func spawn(cmd *exec.Cmd, beforeRelease func(pid int) error) (ready *os.File, er
 	defer readyW.Close()
 	defer mapW.Close()
 
-	cmd.ExtraFiles = []*os.File{mapR, readyW}
+	cmd.ExtraFiles = append([]*os.File{mapR, readyW}, cmd.ExtraFiles...)
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}

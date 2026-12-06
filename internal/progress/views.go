@@ -28,6 +28,14 @@ func (l *Layer) Downloading(cur, total int64) {
 
 func (l *Layer) Exists() { l.row.Finish(Cached, "already here") }
 
+const OnDemand = "on demand"
+
+func (l *Layer) Lazy(fetched int64) {
+	l.row.Bytes(fetched, fetched)
+	l.row.Info("")
+	l.row.Finish(Done, OnDemand)
+}
+
 func (l *Layer) Done() {
 	l.row.Info("")
 	l.row.Finish(Done, "fetched")

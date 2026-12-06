@@ -53,6 +53,9 @@ func GC() (GCResult, error) {
 		return res, err
 	}
 	paths, _ := filepath.Glob(home.Path("layers", "*.layer"))
+	partials, _ := filepath.Glob(home.Path("layers", "*.partial"))
+	pendings, _ := filepath.Glob(home.Path("layers", "*.pending"))
+	paths = append(append(paths, partials...), pendings...)
 	for _, p := range paths {
 		if !keep(p) {
 			if info, err := os.Stat(p); err == nil && os.Remove(p) == nil {
@@ -62,7 +65,7 @@ func GC() (GCResult, error) {
 		}
 	}
 	_, freed := st.RemoveTemp()
-	res.Freed += freed + pruneIndexes()
+	res.Freed += freed + pruneIndexes() + pruneStaging()
 	for h := range used {
 		delete(candidates, h)
 	}
@@ -80,9 +83,13 @@ func markLayers(marked map[string]bool, used map[[32]byte]bool) (func(string) bo
 	for _, img := range images {
 		for _, d := range img.Layers {
 			usedLayers[hexOf(d)+".layer"] = true
+			usedLayers[hexOf(d)+".partial"] = true
+			usedLayers[hexOf(d)+".pending"] = true
 		}
 	}
 	paths, _ := filepath.Glob(home.Path("layers", "*.layer"))
+	partials, _ := filepath.Glob(home.Path("layers", "*.partial"))
+	paths = append(paths, partials...)
 	usedInodes := map[uint64]bool{}
 	for _, p := range paths {
 		if usedLayers[filepath.Base(p)] {

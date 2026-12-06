@@ -5,12 +5,13 @@
 package registry
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -36,33 +37,18 @@ const (
 type chunkedFile struct {
 	name, digest string
 	size         int64
-	parts        []layer.TOCEntry
+	parts        []layer.Part
+	start, end   int64
 }
 
 func isChunked(d Descriptor) bool {
 	return d.Annotations[annTOCPosition] != "" && d.Annotations[annSplitPosition] != ""
 }
 
-func (c *Client) fetchChunked(d Descriptor, diffID string, st *cas.Store, row *progress.Layer) (int64, error) {
-	var toc layer.TOC
-	raw, err := c.annotatedPart(d, annTOCPosition, annTOCChecksum, 256<<20)
-	if err != nil {
-		return 0, fmt.Errorf("table of contents: %w", err)
-	}
-	if err := json.Unmarshal(raw, &toc); err != nil {
-		return 0, fmt.Errorf("table of contents: %w", err)
-	}
-	split, err := c.annotatedPart(d, annSplitPosition, annSplitChecksum, 256<<20)
-	if err != nil {
-		return 0, fmt.Errorf("tar-split: %w", err)
-	}
-
-	known := map[string][]store.ChunkRef{}
+func (c *Client) fetchChunked(d Descriptor, diffID string, cl *chunkIndex, st *cas.Store, row *progress.Layer) (int64, error) {
 	var missing []chunkedFile
-	for _, f := range chunkedFiles(toc.Entries) {
-		if refs, ok := st.File(f.digest); ok {
-			known[f.name] = refs
-		} else {
+	for _, f := range cl.files {
+		if _, ok := cl.known[f.name]; !ok {
 			missing = append(missing, f)
 		}
 	}
@@ -70,16 +56,15 @@ func (c *Client) fetchChunked(d Descriptor, diffID string, st *cas.Store, row *p
 	if err != nil {
 		return 0, err
 	}
-	for name, refs := range fetched {
-		known[name] = refs
-	}
+	known := maps.Clone(cl.known)
+	maps.Copy(known, fetched)
 	if err := st.Flush(); err != nil {
 		return 0, err
 	}
-	if err := replayTarSplit(split, known, st, diffID); err != nil {
+	if err := replayTarSplit(cl.split, known, st, diffID); err != nil {
 		return 0, err
 	}
-	entries, err := layer.FromTOC(toc.Entries, known)
+	entries, err := layer.FromTOC(cl.toc.Entries, known)
 	if err != nil {
 		return 0, err
 	}
@@ -87,57 +72,65 @@ func (c *Client) fetchChunked(d Descriptor, diffID string, st *cas.Store, row *p
 	return layer.Size(entries), layer.Save(image.LayerPath(d.Digest), entries)
 }
 
-func chunkedFiles(entries []layer.TOCEntry) []chunkedFile {
+func chunkedFiles(entries []layer.TOCEntry) ([]chunkedFile, error) {
+	parts, err := layer.FileParts(entries)
+	if err != nil {
+		return nil, err
+	}
 	var out []chunkedFile
 	for _, e := range entries {
-		switch {
-		case e.Type == "reg" && e.Size > 0:
-			out = append(out, chunkedFile{name: layer.Clean(e.Name), digest: e.Digest, size: e.Size, parts: []layer.TOCEntry{e}})
-		case e.Type == "chunk" && len(out) > 0 && out[len(out)-1].name == layer.Clean(e.Name):
-			out[len(out)-1].parts = append(out[len(out)-1].parts, e)
+		if e.Type != "reg" || e.Size == 0 {
+			continue
 		}
+		f := chunkedFile{name: layer.Clean(e.Name), digest: e.Digest, size: e.Size, parts: parts[layer.Clean(e.Name)]}
+		f.start, f.end = layer.Extent(f.parts)
+		out = append(out, f)
 	}
-	return out
+	return out, nil
 }
 
-func (c *Client) annotatedPart(d Descriptor, posKey, sumKey string, limit int64) ([]byte, error) {
+func (c *Client) annotatedPart(d Descriptor, posKey, want string, limit int64) ([]byte, int64, error) {
 	pos := strings.Split(d.Annotations[posKey], ":")
 	if len(pos) < 3 {
-		return nil, errors.New("bad position annotation")
+		return nil, 0, errors.New("bad position annotation")
 	}
 	off, err1 := strconv.ParseInt(pos[0], 10, 64)
 	n, err2 := strconv.ParseInt(pos[1], 10, 64)
 	plain, err3 := strconv.ParseInt(pos[2], 10, 64)
 	if err := errors.Join(err1, err2, err3); err != nil || off < 0 || n <= 0 || n > limit || plain > limit {
-		return nil, errors.New("bad position annotation")
+		return nil, 0, errors.New("bad position annotation")
 	}
 	body, err := c.blobRange(d.Digest, off, off+n)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer body.Close()
 	data, err := io.ReadAll(io.LimitReader(body, n+1))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	sum := sha256.Sum256(data)
-	if int64(len(data)) != n || "sha256:"+hex.EncodeToString(sum[:]) != d.Annotations[sumKey] {
-		return nil, errors.New("checksum mismatch")
+	if int64(len(data)) != n || want == "" || "sha256:"+hex.EncodeToString(sum[:]) != want {
+		return nil, 0, errors.New("checksum mismatch")
 	}
 	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(limit)))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer dec.Close()
 	out, err := dec.DecodeAll(data, make([]byte, 0, plain))
 	if err == nil && int64(len(out)) != plain {
 		err = errors.New("length mismatch")
 	}
-	return out, err
+	return out, n, err
 }
 
 func (c *Client) blobRange(digest string, start, end int64) (io.ReadCloser, error) {
-	req, _ := http.NewRequest("GET", c.url("blobs/"+digest), nil)
+	return c.blobRangeContext(context.Background(), digest, start, end)
+}
+
+func (c *Client) blobRangeContext(ctx context.Context, digest string, start, end int64) (io.ReadCloser, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", c.url("blobs/"+digest), nil)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end-1))
 	resp, err := c.Do(req)
 	if err != nil {
@@ -151,11 +144,11 @@ func (c *Client) blobRange(digest string, start, end int64) (io.ReadCloser, erro
 }
 
 func (c *Client) fetchFiles(d Descriptor, files []chunkedFile, st *cas.Store, row *progress.Layer) (map[string][]store.ChunkRef, error) {
-	sort.Slice(files, func(i, j int) bool { return files[i].parts[0].Offset < files[j].parts[0].Offset })
+	sort.Slice(files, func(i, j int) bool { return files[i].start < files[j].start })
 	var spans [][]chunkedFile
 	var start, end int64
 	for _, f := range files {
-		fs, fe := f.parts[0].Offset, f.parts[len(f.parts)-1].EndOffset
+		fs, fe := f.start, f.end
 		if n := len(spans); n > 0 && fs >= end && fs-end < 256<<10 && fe-start <= maxSpan {
 			spans[n-1], end = append(spans[n-1], f), fe
 			continue

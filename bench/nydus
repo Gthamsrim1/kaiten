@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+NB=${NYDUS_BENCH:-$HOME/.local/opt/nydus-bench}
+REG=localhost:${NB_PORT:-5001}/nb
+args=()
+for a in "$@"; do
+	case $a in
+	alpine | alpine:latest | python:3-alpine | node:22-alpine)
+		[[ $a == *:* ]] || a+=:latest
+		args+=("$REG/$a-nydus")
+		;;
+	*) args+=("$a") ;;
+	esac
+done
+exec sudo -n "$NB/bin/nerdctl" -n nydusbench --snapshotter nydus --insecure-registry "${args[@]}"

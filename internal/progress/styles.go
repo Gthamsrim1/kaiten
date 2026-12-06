@@ -95,6 +95,9 @@ func plainLine(style Style, r *Row, event string) string {
 	case Pull:
 		switch r.state {
 		case Done:
+			if r.status == OnDemand {
+				return "● " + r.name + "  " + OnDemand
+			}
 			return fmt.Sprintf("● %s  %s fetched", r.name, human(r.total))
 		case Cached:
 			return "◍ " + r.name + "  already here"
@@ -219,6 +222,9 @@ func pullRows(b *Board) []string {
 			}
 		case Done:
 			right = dim + human(r.total) + " fetched" + reset
+			if r.status == OnDemand {
+				right = teal + OnDemand + reset
+			}
 		case Cached:
 			right = teal + "already here" + reset
 		}

@@ -28,6 +28,21 @@ type splitEntry struct {
 }
 
 func replayTarSplit(split []byte, files map[string][]store.ChunkRef, st *cas.Store, diffID string) error {
+	return VerifyTarSplit(split, diffID, func(name string, w io.Writer) (int64, error) {
+		var n int64
+		for _, r := range files[name] {
+			data, err := st.Get(r.Hash, r.Length)
+			if err != nil {
+				return n, err
+			}
+			w.Write(data)
+			n += int64(len(data))
+		}
+		return n, nil
+	})
+}
+
+func VerifyTarSplit(split []byte, diffID string, content func(name string, w io.Writer) (int64, error)) error {
 	h := sha256.New()
 	sc := bufio.NewScanner(bytes.NewReader(split))
 	sc.Buffer(nil, 64<<20)
@@ -47,14 +62,9 @@ func replayTarSplit(split []byte, files map[string][]store.ChunkRef, st *cas.Sto
 			if e.Size == 0 {
 				continue
 			}
-			var n int64
-			for _, r := range files[layer.Clean(name)] {
-				data, err := st.Get(r.Hash, r.Length)
-				if err != nil {
-					return err
-				}
-				h.Write(data)
-				n += int64(len(data))
+			n, err := content(layer.Clean(name), h)
+			if err != nil {
+				return err
 			}
 			if n != e.Size {
 				return fmt.Errorf("tar-split: %s has %d bytes, the table of contents %d", name, e.Size, n)
@@ -71,10 +81,13 @@ func replayTarSplit(split []byte, files map[string][]store.ChunkRef, st *cas.Sto
 }
 
 func (c *Client) fetchSpan(d Descriptor, span []chunkedFile, st *cas.Store) (map[string][]store.ChunkRef, int64, error) {
-	start, end := span[0].parts[0].Offset, span[len(span)-1].parts[len(span[len(span)-1].parts)-1].EndOffset
-	body, err := c.blobRange(d.Digest, start, end)
-	if err != nil {
-		return nil, 0, err
+	start, end := span[0].start, span[len(span)-1].end
+	body := io.NopCloser(bytes.NewReader(nil))
+	if end > start {
+		var err error
+		if body, err = c.blobRange(d.Digest, start, end); err != nil {
+			return nil, 0, err
+		}
 	}
 	defer body.Close()
 	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
@@ -98,56 +111,4 @@ func (c *Client) fetchSpan(d Descriptor, span []chunkedFile, st *cas.Store) (map
 		out[f.name] = refs
 	}
 	return out, end - start, nil
-}
-
-type partsReader struct {
-	body  io.Reader
-	pos   int64
-	parts []layer.TOCEntry
-	cur   io.Reader
-	limit *io.LimitedReader
-	dec   *zstd.Decoder
-}
-
-func (p *partsReader) Read(b []byte) (int, error) {
-	for {
-		if p.cur == nil {
-			if len(p.parts) == 0 {
-				return 0, io.EOF
-			}
-			part := p.parts[0]
-			if part.Offset < p.pos || part.EndOffset < part.Offset {
-				return 0, fmt.Errorf("overlapping ranges at %d", part.Offset)
-			}
-			if _, err := io.CopyN(io.Discard, p.body, part.Offset-p.pos); err != nil {
-				return 0, err
-			}
-			p.pos = part.Offset
-			p.limit = &io.LimitedReader{R: p.body, N: part.EndOffset - part.Offset}
-			if part.ChunkType == "zeros" {
-				p.cur = io.LimitReader(zeros{}, part.ChunkSize)
-			} else if err := p.dec.Reset(p.limit); err != nil {
-				return 0, err
-			} else {
-				p.cur = p.dec
-			}
-		}
-		n, err := p.cur.Read(b)
-		if err == io.EOF {
-			io.Copy(io.Discard, p.limit)
-			p.pos, p.cur, p.parts = p.parts[0].EndOffset, nil, p.parts[1:]
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		return n, err
-	}
-}
-
-type zeros struct{}
-
-func (zeros) Read(b []byte) (int, error) {
-	clear(b)
-	return len(b), nil
 }

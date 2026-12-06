@@ -10,12 +10,13 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/pid1"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
-var version = "0.6.3"
+var version = "0.7.0"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -57,6 +58,11 @@ func main() {
 	switch os.Args[1] {
 	case runtime.ShimCommand:
 		os.Exit(shim.Main(os.Args[2]))
+	case lazy.FillCommand:
+		if len(os.Args) < 4 {
+			os.Exit(2)
+		}
+		os.Exit(lazy.Main(os.Args[2], os.Args[3]))
 	case runtime.InitCommand:
 		err := pid1.Main(os.Args[2])
 		if _, werr := os.NewFile(pid1.ExecFD, "exec").WriteString(err.Error()); werr != nil {

@@ -17,7 +17,7 @@ All benchmarks were collected on a development build of Kaiten.
 
 The import, deduplication and lazy-loading figures in this section come from the
 v0.1 prototype and have not been re-run. The current numbers are in
-[Kaiten vs Docker and Podman](#kaiten-vs-docker-and-podman-v040) below.
+[Kaiten vs Docker and Podman](#kaiten-vs-docker-and-podman-v070) below.
 
 # Import Performance
 
@@ -84,152 +84,171 @@ time sudo ./kaiten run /bin/true
 find kaiten-data/objects -type f | wc -l
 ```
 ---
-# Kaiten vs Docker and Podman (v0.4.0)
+# Kaiten vs Docker and Podman (v0.7.0)
 
-Every engine ran on the same machine: Kali Linux, kernel 7.1.5, 16 CPUs, Go 1.26.7. The engines are Docker 28.5.2 with containerd and BuildKit (`docker`), the same Docker in rootless mode (`docker-rootless`), and Podman 5.8.6 with podman-compose 1.6.0 (`podman`). Pasta networking and `newuidmap` are installed. Raw results are in `bench/results/`.
+Every engine ran on the same machine on 2026-12-06: Kali Linux, kernel 7.1.5, 16 CPUs, Go 1.26.7. The engines are Docker 28.5.2 with containerd and BuildKit (`docker`), the same Docker in rootless mode (`docker-rootless`), and Podman 5.8.6 with podman-compose 1.6.0 (`podman`). Pasta networking and `newuidmap` are installed. The cold start section also compares nerdctl 2.4.3 with the nydus snapshotter v0.16.1 and nydusd v2.4.6 on containerd 2.1.9 (`nydus`). Raw results are in `bench/results/`.
 
-The pull and image-disk figures come from a cold run of `COLD_PULL=1 bench/run_all.sh`, in which no engine had the test images or any build cache at the start, and every engine pulled from Docker Hub anonymously. All other suites were run again after the read-path and memory changes described [below](#changes-since-v032), with every engine measured in the same pass. The io suite was then run once more on its own, because a busy machine made its first pass noisy for every engine.
+All suites ran in one pass of `bench/run_all.sh`, and kaiten v0.6.3 then ran the same suites on its own for the comparison under [Changes in v0.7.0](#changes-in-v070). This machine was slower on this day than when v0.4.0 was measured, for every engine: Docker started 10 containers in 2646 ms, against 2216 ms then. Compare figures within a table, not with older versions of this page.
 
 **All stores are on the same ext4 disk.** kaiten's store, temporary stores, build contexts and datasets live under `~/.cache`. Docker's store is in `/var/lib/docker`, and rootless Docker's and Podman's stores are under `~/.local/share`.
 
 > **Correction.** Figures published for v0.2.0–v0.3.1 were measured with kaiten's store and temporary files in `/tmp`, which is tmpfs (RAM) on the test machine, while Docker's store was on ext4. That favoured kaiten in disk-heavy tests. Every figure since v0.3.2 was measured with all stores on ext4.
 
-The in-container I/O times include the cost of `exec` itself. That is about 15 ms for kaiten, about 140 ms for Docker and rootless Docker, and 228 ms for Podman.
+The in-container I/O times include the cost of `exec` itself. That is about 21 ms for kaiten, about 150 ms for Docker and rootless Docker, and 237 ms for Podman.
 
 ## Summary
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| Install size | **9.2 MB** | 264.7 MB | 274.9 MB | 113.4 MB |
-| Idle memory (no containers) | **0** | 148.7 MB | 190.5 MB | 0.7 MB |
-| 10 idle containers: runtime memory, settled | 51.1 MB | 212.4 MB + 162.8 MB daemons | 89.9 MB + 202.2 MB daemons | **2.8 MB** + 0.7 MB |
-| 6 common alpine images on disk | **283 MB** | 606 MB | 606 MB | 666 MB |
-| Cold pull of those 6 images | **40.8 s** | 76.4 s | 70.6 s | 55.7 s |
-| `run --rm alpine true` | **87 ms** | 260 ms | 277 ms | 371 ms |
-| `exec` / `ps` / `inspect` | **14 / 5 / 5 ms** | 131 / 66 / 64 ms | 140 / 65 / 64 ms | 214 / 79 / 86 ms |
-| Rebuild after a source change | **68–79 ms** | 380–506 ms | 365–754 ms | 1834–2246 ms |
-| One-line change to a 200 MB file | **0.2–0.4 MB** stored | 200 MB | 200 MB | 200 MB |
-| `up -d` of 5 services / `down` | **253 / 131 ms** | 1187 / 1591 ms | 1221 / 1471 ms | 3461 / 1900 ms |
-| `run node -e 0` (124 MB binary, cold) | **254 ms** | 294 ms | 310 ms | 407 ms |
-| Copy-up: append 1 byte to a 124 MB file | 248 ms | **227 ms** | 252 ms | 321 ms |
-| First full read of a 124 MB file | 271 ms | 144 ms | **142 ms** | 204 ms |
+| Install size | **12.3 MB** | 264.7 MB | 274.9 MB | 113.4 MB |
+| Idle memory (no containers) | **0** | 136.6 MB | 133.5 MB | 0.2 MB |
+| 10 idle containers: runtime memory, settled | 55.3 MB | 182.0 MB + 147.0 MB daemons | 66.6 MB + 154.1 MB daemons | **2.7 MB** + 0.2 MB |
+| 6 common alpine images on disk | **253 MB** | 511 MB | 671 MB | 627 MB |
+| Cold pull of those 6 images | **59.4 s** | 98.9 s | 96.6 s | 73.3 s |
+| Cold `run node -e 0`, image not stored | **858 ms** (lazy) | 4869 ms | n/a | 4103 ms |
+| `run --rm alpine true` | **96 ms** | 306 ms | 333 ms | 434 ms |
+| `exec` / `ps` / `inspect` | **22 / 6 / 8 ms** | 169 / 85 / 87 ms | 167 / 89 / 85 ms | 248 / 108 / 99 ms |
+| Rebuild after a source change | **87–137 ms** | 500–634 ms | 470–673 ms | 2341–2538 ms |
+| One-line change to a 200 MB file | **0.2–0.3 MB** stored | 200 MB | 200 MB | 200 MB |
+| `up -d` of 5 services / `down` | **413 / 171 ms** | 1597 / 1840 ms | 1478 / 1585 ms | 4495 / 2257 ms |
+| `run node -e 0`, image stored | **345 ms** | 346 ms | 441 ms | 498 ms |
+| Copy-up: append 1 byte to a 124 MB file | 315 ms | **269 ms** | 288 ms | 322 ms |
+| First full read of a 124 MB file | 347 ms | 174 ms | **161 ms** | 253 ms |
 
-The other engines still win the first full read of a large file in a fresh container. Their layers are plain files that are already in the host's page cache, while kaiten decompresses the file's chunks the first time a container reads it. kaiten pushes large files into the page cache in parallel as soon as they are opened, so programs that map a large binary, like `node`, now start as fast as on Docker. Podman uses the least memory per container: its `conmon` is a small C program, while kaiten's shim is a Go process that also serves the image.
+The cold `run` row is for an image that isn't stored yet, pulled from a registry on the same machine; see [Cold start](#cold-start-running-an-image-that-isnt-stored). The other engines still win the first full read of a large file in a fresh container. Their layers are plain files that are already in the host's page cache, while kaiten decompresses the file's chunks the first time a container reads it. Podman uses the least memory per container: its `conmon` is a small C program, while kaiten's shim is a Go process that also serves the image.
+
+## Cold start: running an image that isn't stored
+
+Time until `run --rm` of the command has exited, and MB fetched from the registry, median of 3. Every engine pulls from the same registry on `localhost:5001`, in the format it reads best (set up by `bench/nydus-setup.sh`). kaiten (gzip), Docker and Podman read the gzip images. kaiten (lazy) reads the same images pushed by `podman push --compression-format zstd:chunked`, and nydus reads them converted with `nydusify`. Before each run, kaiten starts from an empty store, Podman from an empty `--root` and nydus with an empty blob cache, and Docker has the images removed.
+
+| | kaiten (gzip) | kaiten (lazy, zstd:chunked) | Docker | Podman | nydus |
+|---|---:|---:|---:|---:|---:|
+| `alpine true` | 346 ms · 3.7 MB | **226 ms** · 1.5 MB | 763 ms · 3.7 MB | 741 ms · 3.7 MB | 657 ms · 3.7 MB |
+| `python -c pass` | 940 ms · 18.8 MB | **589 ms** · 6.3 MB | 2240 ms · 18.8 MB | 1769 ms · 18.8 MB | 841 ms · 18.7 MB |
+| `node -e 0` | 2699 ms · 58.5 MB | **858 ms** · 44.5 MB | 4869 ms · 58.6 MB | 4103 ms · 58.5 MB | 1005 ms · 54.6 MB |
+| Read the 124 MB node binary | 2756 ms · 58.5 MB | **692 ms** · 44.2 MB | 4482 ms · 58.6 MB | 3871 ms · 58.5 MB | 904 ms · 54.6 MB |
+
+kaiten (lazy) and nydus both start the container before the image is downloaded and fetch files as they are read. kaiten fetches each layer's table of contents (a few hundred kB), starts the container, and fetches the chunks a read needs in ranges of up to 1 MB, checking each against its digest. Files of 1 MB or more are fetched in full, 8 ranges at a time, as soon as they are opened. A detached `kaiten __fill` completes the image in the background, which the benchmark stops between runs. nydus is configured to prefetch the whole image in the background as soon as it starts, so its MB includes data the command never read. Its runs go through `sudo`, whose start-up is included. Rootless Docker's daemon runs in its own network namespace, where the host's `localhost` registry is unreachable, so it is left out.
+
+Without lazy loading, kaiten (gzip) starts a cold container in 42–61% of the time Docker takes and 47–71% of Podman's, because it decompresses and stores layers in parallel and starts the container from its store without unpacking files.
 
 ## Footprint
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| Binaries | **9.2 MB** (one file) | 264.7 MB | 274.9 MB | 113.4 MB |
-| Daemons, idle (RSS) | **none** | 148.7 MB | 190.5 MB | 0.7 MB (catatonit) |
-| One idle container: runtime RSS / PSS | 13.6 / 8.6 MB (shim + FUSE image server) | 21.1 MB / n/a, daemons +0.4 MB | 21.0 / 19.4 MB, daemons +0.6 MB | **2.1 / 0.4 MB** (conmon) |
-| 10 containers: start all | **774 ms** | 2216 ms | 2358 ms | 2384 ms |
-| 10 containers: runtime memory | 51.1 MB PSS | 212.4 MB RSS | 89.9 MB PSS | **2.8 MB** PSS |
-| 10 containers: `rm -f` all | **65 ms** | 184 ms | 187 ms | 477 ms |
+| Binaries | **12.3 MB** (one file) | 264.7 MB | 274.9 MB | 113.4 MB |
+| Daemons, idle (RSS) | **none** | 136.6 MB | 133.5 MB | 0.2 MB (catatonit) |
+| One idle container: runtime RSS / PSS | 15.4 / 13.9 MB (shim + FUSE image server) | 17.3 MB / n/a, daemons +0.4 MB | 17.2 / 15.6 MB, daemons +2.9 MB | **2.0 / 0.4 MB** (conmon) |
+| 10 containers: start all | **1114 ms** | 2646 ms | 3375 ms | 3106 ms |
+| 10 containers: runtime memory | 55.3 MB PSS | 182.0 MB RSS | 66.6 MB PSS | **2.7 MB** PSS |
+| 10 containers: `rm -f` all | **27 ms** | 220 ms | 294 ms | 682 ms |
 
-Memory is read 12 seconds after the containers start, for every engine, as the compose suite already did. Twelve seconds covers kaiten's idle trim. The shim checks every 5 seconds whether it has read any image data, and after a full 5-second period without reads it returns its memory to the system, so a shim that has just started its container settles within 10 seconds. Docker and Podman don't change much over that time. Read 1 second after start, before the trim, one shim uses 16.3 MB PSS and 10 shims use 88.0 MB, 8.8 MB each. `SETTLE` changes the wait.
+Memory is read 12 seconds after the containers start, for every engine, as the compose suite does. Twelve seconds covers kaiten's idle trim: the shim returns its memory to the system after a full 5-second period without image reads. Docker's runtime memory is RSS, because its processes run as root. The rootless engines' figures are PSS, so shared pages are split between processes. Each engine's memory includes what its daemons grew by.
 
-Docker's runtime memory is RSS, because its processes run as root. The rootless engines' figures are PSS, so shared pages are split between processes. Each engine's memory includes what its daemons grew by.
+Starting 10 containers varies from run to run. Seven rounds of it, run straight after the suite with kaiten v0.4.0, v0.6.3 and v0.7.0 taking turns, took 825–993 ms for v0.7.0 (median 866), 818–985 ms for v0.6.3 (median 944) and 831–1010 ms for v0.4.0 (median 919).
 
 ## Images: pull and disk
 
-alpine, nginx:alpine, python:3-alpine, redis:alpine, postgres:16-alpine and node:22-alpine. Every engine started cold, and the engines took turns pulling each image (seconds, one run, network-bound).
+alpine, nginx:alpine, python:3-alpine, redis:alpine, postgres:16-alpine and node:22-alpine. Every engine started without these images, and the engines took turns pulling each one from Docker Hub (seconds, one run, network-bound).
 
 | image | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| alpine | **3.0** | 4.5 | 4.4 | 4.0 |
-| nginx:alpine | **5.5** | 15.8 | 10.1 | 7.5 |
-| python:3-alpine | 5.0 | 14.8 | **4.6** | 8.3 |
-| redis:alpine | **8.0** | 12.4 | 16.7 | 10.3 |
-| postgres:16-alpine | **12.5** | 16.7 | 20.9 | 15.0 |
-| node:22-alpine | **6.8** | 12.2 | 13.9 | 10.6 |
-| **total** | **40.8** | 76.4 | 70.6 | 55.7 |
+| alpine | 6.0 | 15.5 | 5.6 | **5.1** |
+| nginx:alpine | **5.6** | 12.4 | 10.6 | 12.8 |
+| python:3-alpine | 9.9 | 18.9 | 9.3 | **3.1** |
+| redis:alpine | **8.4** | 22.6 | 13.6 | 10.1 |
+| postgres:16-alpine | **16.4** | 25.1 | 26.3 | 25.6 |
+| node:22-alpine | 13.0 | **4.5** | 31.2 | 16.5 |
+| **total** | **59.4** | 98.9 | 96.6 | 73.3 |
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| On disk (`system df` for the other engines) | **249 MB apparent / 283 MB allocated** | 606 MB | 606 MB | 666 MB |
-| `rmi` all + garbage collection | 364 ms, 0 bytes left | | | |
+| On disk (`system df` for the other engines) | **253 MB apparent / 289 MB allocated** | 511 MB | 671 MB | 627 MB |
+| `rmi` all + garbage collection | 466 ms, 0 bytes left | | | |
 
-All six images uncompress to 689 MB. kaiten stores them in 36% of that, using chunk-level deduplication across images plus zstd. Layer and image metadata take 0.8 MB. Pull times depend on the network and vary between runs.
+All six images uncompress to 695 MB. kaiten stores them in 36% of that, using chunk-level deduplication across images plus zstd. Layer and image metadata take 0.9 MB. Pull times depend on Docker Hub and vary widely between runs; the [cold start](#cold-start-running-an-image-that-isnt-stored) table uses a local registry instead.
 
 ## Container lifecycle (ms, mean ± stddev of 10, `--network none`)
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| `run --rm alpine true` | **87 ± 8** | 260 ± 12 | 277 ± 12 | 371 ± 12 |
-| `run --rm --init alpine echo hi` | **82 ± 7** | 249 ± 12 | 275 ± 10 | 374 ± 8 |
-| `run --rm python:3-alpine python -c pass` | **213 ± 18** | 321 ± 46 | 319 ± 22 | 396 ± 8 |
-| `run --rm node:22-alpine node -e 0` | **254 ± 8** | 294 ± 18 | 310 ± 11 | 407 ± 13 |
-| `create` / `start -a` / `rm` (median) | **10 / 85 / 7** | 84 / 235 / 71 | 85 / 252 / 70 | 102 / 225 / 225 |
-| `exec true` | **14** | 131 | 140 | 214 |
-| `ps -a`, `inspect`, `logs` | **5** | 64–66 | 64–65 | 79–116 |
-| `images` | **32** | 85 | 118 | 122 |
-| `stop` (with --init), `pause`+`unpause` | **59, 16** | 122, 174 | 144, 223 | 237, 242 |
+| `run --rm alpine true` | **96 ± 11** | 306 ± 14 | 333 ± 35 | 434 ± 16 |
+| `run --rm --init alpine echo hi` | **89 ± 9** | 317 ± 17 | 313 ± 11 | 430 ± 26 |
+| `run --rm python:3-alpine python -c pass` | **270 ± 14** | 368 ± 24 | 374 ± 48 | 481 ± 18 |
+| `run --rm node:22-alpine node -e 0` | **345 ± 46** | 346 ± 11 | 441 ± 82 | 498 ± 36 |
+| `create` / `start -a` / `rm` (median) | **11 / 95 / 10** | 103 / 302 / 91 | 100 / 305 / 85 | 130 / 280 / 246 |
+| `exec true` | **22** | 169 | 167 | 248 |
+| `ps -a`, `inspect`, `logs` | **6–8** | 77–87 | 81–89 | 99–137 |
+| `images` | **8** | 80 | 81 | 119 |
+| `stop` (with --init), `pause`+`unpause` | **27, 20** | 132, 195 | 160, 225 | 286, 253 |
 
 ## Filesystem inside a container (ms, mean ± stddev of 5, including exec)
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| `exec true` (included in every row) | **15** | 139 | 145 | 228 |
-| Read 124 MB binary, first in a fresh container | 271 | 144 | **142** | 204 |
-| Read it again | **23** | 142 | 144 | 216 |
-| `node -e 0`, first in a fresh container | 188 | 183 | **174** | 251 |
-| Python stdlib imports, first | 1644 | **1341** | 1390 | 1413 |
-| Python stdlib imports, again | **245** | 317 | 315 | 380 |
-| `find /`, first | **145** | 169 | 167 | 216 |
-| `find /`, again | **85** | 164 | 159 | 240 |
-| `ls -lR /usr` | **99** | 158 | 161 | 235 |
-| Write 256 MB + fsync | **255** | 345 | 337 | 708 |
-| Create + delete 2000 files | **166** | 260 | 268 | 364 |
-| Copy-up: append 1 byte to a 124 MB file | 248 | **227** | 252 | 321 |
+| `exec true` (included in every row) | **21** | 148 | 152 | 237 |
+| Read 124 MB binary, first in a fresh container | 347 | 174 | **161** | 253 |
+| Read it again | **26** | 166 | 172 | 246 |
+| `node -e 0`, first in a fresh container | 249 | 228 | **219** | 273 |
+| Python stdlib imports, first | 1969 | **1770** | 1816 | 1888 |
+| Python stdlib imports, again | **314** | 374 | 427 | 573 |
+| `find /`, first | **188** | 198 | 235 | 319 |
+| `find /`, again | **108** | 183 | 176 | 244 |
+| `ls -lR /usr` | **123** | 193 | 201 | 261 |
+| Write 256 MB + fsync | **305** | 1024 | 440 | 480 |
+| Create + delete 2000 files | **203** | 318 | 296 | 408 |
+| Copy-up: append 1 byte to a 124 MB file | 315 | **269** | 288 | 322 |
 
-## Builds (ms, one run each)
+Docker's 256 MB write took about 2 s in its first two runs and 364–388 ms in the other three.
+
+## Builds (ms, mean of 5)
 
 The same Python app, 200 source files plus an 8 MB asset. kaiten builds it from a kaiten.yml and from a Dockerfile; every other engine builds the Dockerfile.
 
 | | kaiten.yml | kaiten (Dockerfile) | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|---:|
-| Cold | 5774 | 5654 | 5535 | **4887** | 7455 |
-| Rebuild, nothing changed | 84 | **70** | 394 | 366 | 1760 |
-| Rebuild, app.py changed | 73 | **72** | 380 | 365 | 1834 |
-| Rebuild, one of 200 sources changed | 79 | **68** | 506 | 754 | 2246 |
-| Rebuild, dependency added (pip reruns) | 5412 | 5830 | 5550 | **5408** | 7959 |
+| Cold | 7544 | 7089 | **7164** | 7982 | 11008 |
+| Rebuild, nothing changed | 86 | **77** | 492 | 452 | 2405 |
+| Rebuild, app.py changed | **88** | 89 | 500 | 470 | 2341 |
+| Rebuild, one of 200 sources changed | 137 | **87** | 634 | 673 | 2538 |
+| Rebuild, dependency added (pip reruns) | **6782** | 7607 | 6932 | 7688 | 10848 |
 
-Steps that run `pip` are bound by the network and Python. After all the builds, kaiten's whole store was 122 MB. Docker reported 359 MB of images plus 734 MB of build cache, rootless Docker 290 MB plus 646 MB, and Podman 302 MB of images.
+Steps that run `pip` are bound by the network and Python.
 
 ## Deduplication: changing a 200 MB file
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| Create the file | 205.4 MB | 200.0 MB | 200.0 MB | 200.0 MB |
-| Append one line | **0.4 MB** | 200.0 MB | 200.0 MB | 200.0 MB |
-| Overwrite 16 bytes in the middle | **0.2 MB** | 199.8 MB | 200.0 MB | 200.1 MB |
-| `run --rm true` on alpine / on the 200 MB image | **81 / 93 ms** | 250 / 255 ms | 278 / 286 ms | 386 / 374 ms |
+| Create the file | 205.4 MB | 200.1 MB | 200.1 MB | 200.0 MB |
+| Append one line | **0.3 MB** | 200.0 MB | 200.0 MB | 200.0 MB |
+| Overwrite 16 bytes in the middle | **0.2 MB** | 200.2 MB | 200.2 MB | 199.5 MB |
+| `run --rm true` on alpine / on the 200 MB image | **90 / 99 ms** | 313 / 305 ms | 341 / 331 ms | 437 / 421 ms |
 
 The other engines copy the whole changed file into a new layer, while kaiten stores only the chunks that differ. No engine's startup time depends on image size.
 
-## Transfer (python:3-alpine, ms)
+## Transfer (python:3-alpine, ms, median of 5)
 
 | | kaiten | Docker | rootless Docker | Podman |
 |---|---:|---:|---:|---:|
-| `commit` (50 MB of changes) | **303** | 787 | 780 | 725 |
-| `save` (53.5 MB archive for every engine) | **433** | 883 | 921 | 690 |
-| `load`, image already present | **79** | 142 | 164 | 159 |
-| `push` to a local registry | 1761 | 3194 | n/a | **658** |
-| `push` again | **20** | 84 | n/a | 243 |
-| `pull` back what was pushed | 121 | | | |
+| `commit` (50 MB of changes) | **431** | 661 | 676 | 941 |
+| `save` (53.5 MB archive for every engine) | 571 | 656 | 687 | **553** |
+| `load`, image already present | **24** | 187 | 191 | 202 |
+| `push` to a local registry | 1603 | 4146 | n/a | **729** |
+| `push` again | **23** | 111 | n/a | 189 |
+| `push` as zstd:chunked | **1580** | | | 6390 |
+| `pull` back what was pushed | 34 | | | |
 
-Rootless Docker's daemon runs in its own network namespace, where `localhost:5000` isn't the host's registry, so its pushes couldn't run. Archives are interchangeable: Docker and Podman both load kaiten's, and `kaiten load` reads `docker save` output, including Docker 25+'s OCI-layout form.
+Rootless Docker's daemon runs in its own network namespace, where `localhost:5000` isn't the host's registry, so its pushes couldn't run. Docker can't push zstd:chunked. Archives are interchangeable: Docker and Podman both load kaiten's, and `kaiten load` reads `docker save` output, including Docker 25+'s OCI-layout form.
 
 ## Multi-service projects: 5 Python services chained with after / depends_on (ms, median of 3)
 
 | | kaiten up/down | docker compose | rootless docker compose | podman-compose |
 |---|---:|---:|---:|---:|
-| `up -d` | **253** | 1187 | 1221 | 3461 |
-| `up -d`, nothing changed | **10** | 142 | 148 | 1305 |
-| `down` | **131** | 1591 | 1471 | 1900 |
-| Runtime memory, settled (RSS) | 115.7 MB | 102.4 MB + 174.4 MB daemons | 105.0 MB + 203.2 MB daemons | **10.3 MB** + 0.7 MB |
-| Container memory (RSS) | 160.4 MB | **110.3 MB** | 110.4 MB | 110.1 MB |
+| `up -d` | **413** | 1597 | 1478 | 4495 |
+| `up -d`, nothing changed | **14** | 250 | 193 | 1724 |
+| `down` | **171** | 1840 | 1585 | 2257 |
+| Runtime memory, settled (RSS) | 108.9 MB | 92.5 MB + 153.5 MB daemons | 100.9 MB + 158.2 MB daemons | **10.7 MB** + 0.1 MB |
+| Container memory (RSS) | 168.6 MB | **109.9 MB** | 112.9 MB | 112.5 MB |
 
 kaiten's runtime memory includes the pod's pasta process, which provides the stack's network. With `--init`, kaiten's pid 1 is a small Go process, while the other engines use tini. That accounts for most of the difference in container memory.
 
@@ -237,21 +256,40 @@ kaiten's runtime memory includes the pod's pasta process, which provides the sta
 
 | | throughput |
 |---|---:|
-| Content-defined chunking (streaming) | 250 MB/s |
-| Layer ingestion (tar → chunks, parallel compress + write) | 177 MB/s |
-| Chunk store put: compressible / random / duplicate | 613 / 40 / 952 MB/s |
-| Chunk read: cached / from disk (decompress) | 17.7 GB/s / 903 MB/s |
-| Merge 5 layers × 5000 entries | 7.9 ms |
+| Content-defined chunking (streaming) | 185 MB/s |
+| Layer ingestion (tar → chunks, parallel compress + write) | 143 MB/s |
+| Chunk store put: compressible / random / duplicate | 500 / 48 / 744 MB/s |
+| Chunk read: cached / from disk (decompress) | 12.5 GB/s / 754 MB/s |
+| Merge 5 layers × 5000 entries | 8.9 ms |
 
 ## Import and lazy startup (300 × 1 MB random files)
 
 | | |
 |---|---:|
-| `kaiten import` of the 300 MB directory as an image | 1.30 s |
+| `kaiten import` of the 300 MB directory as an image | 0.28 s |
 | Chunks added by importing it a second time | 0 |
-| `run --rm true` on alpine / on the 300 MB image | 88 / 91 ms |
+| `run --rm true` on alpine / on the 300 MB image | 86 / 104 ms |
 
-## Changes since v0.3.2
+## Changes in v0.7.0
+
+kaiten v0.6.3 ran the same suites straight after v0.7.0, on the same machine and registry.
+
+**Cold start.** `run`, `create` and `up` start zstd:chunked images lazily, and a background `kaiten __fill` completes them ([ADR 0001](docs/adr/0001-lazy-pull.md)). Gzip layers decompress in their own goroutine, ahead of chunking. Pulls of podman's zstd:chunked layers used to fall back to a full download every time, and now work.
+
+| cold start, image not stored | v0.6.3 gzip | v0.6.3 zstd:chunked | v0.7.0 gzip | v0.7.0 zstd:chunked (lazy) |
+|---|---:|---:|---:|---:|
+| `alpine true` | 317 ms | 299 ms | 346 ms | **226 ms** |
+| `python -c pass` | failed | 1072 ms | 940 ms | **589 ms** |
+| `node -e 0` | 3522 ms | 2547 ms | 2699 ms | **858 ms** |
+| Read the 124 MB node binary | 3395 ms | 2598 ms | 2756 ms | **692 ms** |
+
+v0.6.3 failed one of its three gzip `python -c pass` runs, and four more attempts afterwards all succeeded. v0.7.0 fixes a race in the chunk store (a `sync.WaitGroup` reused while layers were flushed concurrently) that could crash a pull, which may have been the cause.
+
+**Everything else is unchanged.** Rows that differed between the two runs were run again with the versions alternating (20 runs of each `run`, 9 of `stop`, 7 of copy-up), and all were within noise. `run python -c pass`: 264–286 ms for v0.6.3 against 269–283 ms. `run node -e 0`: 333–357 against 346–356 ms. Copy-up: median 324 against 322 ms. `stop`: median 14 against 16 ms. One idle shim: 14.2 against 14.1 MB PSS.
+
+**New:** `kaiten push --compression zstd:chunked` ([ADR 0003](docs/adr/0003-push-zstd-chunked.md)), and `d` to detach and `w` to watch background pulls from an attached `run` or `up` ([ADR 0002](docs/adr/0002-attach-keys.md)).
+
+## Changes in v0.4.0 (since v0.3.2)
 
 **Reads of large files.** In v0.4.0, `node -e 0` in a fresh container took 552 ms, against Docker's 183 ms, and appending a byte to the 124 MB binary took 507 ms. Each container mounts its own image filesystem, so nothing it decompresses is cached for the next container. The kernel also asks a FUSE filesystem for 128 KB at a time, one or two requests in flight. Two changes fixed most of it:
 
@@ -302,9 +340,11 @@ How:
 
 ```bash
 bench/run_all.sh                          # everything; results in bench/results/
-COLD_PULL=1 bench/run_all.sh              # cold pulls: removes the six pull images from every engine first
+bench/run_all.sh coldstart                # cold starts from a local registry, with nydus if it is set up
 bench/run_all.sh io build                 # selected suites
 ENGINES="podman" bench/run_all.sh         # compare with a subset of docker, docker-rootless, podman
 ```
+
+The cold start suite needs `podman` and `nydusify` to fill its registry, and root setup for nydus; see [bench/README.md](bench/README.md#nydus).
 
 Temporary files go to `$BENCH_TMP` (default `~/.cache/kaiten-bench-tmp`). Keep it on the same filesystem as the other engines' stores. A full cold run makes roughly 60–80 Docker Hub requests; to run it anonymously, point `DOCKER_CONFIG` at a directory holding `{"auths":{}}` plus links to `~/.docker/contexts` and `~/.docker/cli-plugins`, and `REGISTRY_AUTH_FILE` at an empty auth file.

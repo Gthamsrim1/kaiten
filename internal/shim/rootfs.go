@@ -5,6 +5,7 @@
 package shim
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,9 +15,19 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/rofs"
 	"golang.org/x/sys/unix"
 )
+
+var remoteFS interface{ Close() }
+
+func closeRemote() {
+	if remoteFS != nil {
+		remoteFS.Close()
+	}
+}
 
 func MountRootfs(c *container.Container, full bool) (string, error) { return mountRootfs(c, full) }
 
@@ -38,8 +49,21 @@ func mountRootfs(c *container.Container, full bool) (string, error) {
 		return "", err
 	}
 
+	fsOpts := rofs.Options{Squash: !full}
+	var remote []*layer.Entry
+	layer.Walk(tree, "", func(_ string, n *layer.Node) {
+		if n.Entry.IsRemote() {
+			remote = append(remote, n.Entry)
+		}
+	})
+	if len(remote) > 0 && c.Config.Network == "pod" {
+		resolveThroughPasta()
+	}
+	if r := lazy.New(context.Background(), st, remote); r != nil {
+		fsOpts.Remote, remoteFS = r, r
+	}
 	lower := container.Dir(c.ID, "lower")
-	if _, err := rofs.Mount(lower, tree, st, rofs.Options{Squash: !full}); err != nil {
+	if _, err := rofs.Mount(lower, tree, st, fsOpts); err != nil {
 		return "", fmt.Errorf("mount image: %w", err)
 	}
 	go st.TrimWhenIdle(5*time.Second, func() {
@@ -49,7 +73,14 @@ func mountRootfs(c *container.Container, full bool) (string, error) {
 
 	rootfs := container.Dir(c.ID, "rootfs")
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s,userxattr", lower, container.Dir(c.ID, "upper"), container.Dir(c.ID, "work"))
-	if err := unix.Mount("overlay", rootfs, "overlay", 0, opts); err != nil {
+	err = unix.EINVAL
+	if c.Config.AutoRemove {
+		err = unix.Mount("overlay", rootfs, "overlay", 0, opts+",volatile")
+	}
+	if err != nil {
+		err = unix.Mount("overlay", rootfs, "overlay", 0, opts)
+	}
+	if err != nil {
 		return "", fmt.Errorf("mount overlay: %w", err)
 	}
 	return rootfs, nil

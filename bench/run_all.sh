@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/lib.sh"
 SUITES=("$@")
-[ ${#SUITES[@]} -gt 0 ] || SUITES=(footprint pull lifecycle io build dedup transfer compose vfs micro)
+[ ${#SUITES[@]} -gt 0 ] || SUITES=(footprint pull coldstart lifecycle io build dedup transfer compose vfs micro)
 
 for s in "${SUITES[@]}"; do
 	echo ">>> $s" >&2

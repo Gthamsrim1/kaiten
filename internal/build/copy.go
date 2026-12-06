@@ -116,6 +116,9 @@ func copyKey(st *state, spec, source string) string {
 }
 
 func copyFromImage(img *image.Image, from string, srcs []string, dst string, toDir bool) ([]layer.Entry, error) {
+	if err := image.Complete(img); err != nil {
+		return nil, err
+	}
 	tree, err := image.Tree(img)
 	if err != nil {
 		return nil, err
@@ -306,6 +309,9 @@ func resolveChown(st *state, spec string) (uint32, uint32, error) {
 }
 
 func readImageFile(img *image.Image, p string) ([]byte, error) {
+	if err := image.Complete(img); err != nil {
+		return nil, err
+	}
 	tree, err := image.Tree(img)
 	if err != nil {
 		return nil, err

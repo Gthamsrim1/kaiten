@@ -12,9 +12,9 @@
 
 Kaiten is a daemonless, rootless container engine that runs Docker images. It runs no background service, and it stores images in a deduplicated, compressed chunk store, so the same images take much less disk than in Docker.
 
-It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker and Podman are still faster at the first full read of a large file in a fresh container, and Podman uses less memory per running container (see below).
+It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker is still faster at the first full read of a large file in a fresh container and at copying a large file up into a container's writable layer, and Podman uses less memory per running container (see below).
 
-> **Project Status:** Beta (v0.6.3)
+> **Project Status:** Beta (v0.7.0)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
@@ -26,16 +26,17 @@ kaiten logs -f web
 
 | | Kaiten | Docker | Podman |
 |---|---|---|---|
-| Install | 9 MB | 265 MB of binaries (dockerd, containerd, runc, CLI, ...) | 113 MB of binaries (podman, conmon, runc, netavark, ...) |
-| Idle memory | 0 (no daemon) | ~149 MB (dockerd + containerd) | 0.7 MB (catatonit) |
-| Memory per idle container (10 running) | ~5 MB | ~21 MB, plus the daemons | 0.3 MB |
-| 6 common alpine images on disk | 283 MB | 606 MB | 666 MB |
-| `run --rm alpine true` | 87 ms | 260 ms | 371 ms |
-| `exec` / `ps` | 14 / 5 ms | 131 / 66 ms | 214 / 79 ms |
-| Rebuild after a source change | 68–79 ms | 380–506 ms | 1834–2246 ms |
-| Change one line of a 200 MB file | +0.2 MB | +200 MB | +200 MB |
+| Install | 12 MB | 265 MB of binaries (dockerd, containerd, runc, CLI, ...) | 113 MB of binaries (podman, conmon, runc, netavark, ...) |
+| Idle memory | 0 (no daemon) | ~137 MB (dockerd + containerd) | 0.2 MB (catatonit) |
+| Memory per idle container (10 running) | ~5.5 MB | ~18 MB, plus the daemons | 0.3 MB |
+| 6 common alpine images on disk | 289 MB | 511 MB | 627 MB |
+| Start an image that isn't stored (`node -e 0`, local registry) | 0.86 s (zstd:chunked, lazy), 2.7 s (gzip) | 4.9 s | 4.1 s |
+| `run --rm alpine true` | 96 ms | 306 ms | 434 ms |
+| `exec` / `ps` | 22 / 6 ms | 169 / 85 ms | 248 / 108 ms |
+| Rebuild after a source change | 87–137 ms | 500–634 ms | 2341–2538 ms |
+| Change one line of a 200 MB file | +0.3 MB | +200 MB | +200 MB |
 
-Docker and Podman are only faster at the first full read of a large file in a fresh container (a 124 MB file takes 271 ms vs 144 ms in Docker), because kaiten decompresses image chunks the first time a container reads them.
+Images pushed as zstd:chunked start before they are downloaded: kaiten fetches the files a container reads and completes the image in the background. That also beats nerdctl with the nydus snapshotter, which took 1.0 s for the same `node -e 0`. Docker is faster at the first full read of a large file in a fresh container (a 124 MB file takes 347 ms vs 174 ms in Docker and 253 ms in Podman), because kaiten decompresses image chunks the first time a container reads them. Docker is also faster at copying a large file up into the container's writable layer (appending 1 byte to a 124 MB file takes 315 ms vs 269 ms in Docker).
 
 See [BENCHMARKS.md](BENCHMARKS.md) for the method.
 
@@ -67,7 +68,7 @@ With a package manager, which also installs the dependencies and keeps kaiten up
 | mise, eget, ubi | `mise use -g ubi:Gthamsrim1/kaiten`, `eget Gthamsrim1/kaiten` |
 | Go | `CGO_ENABLED=0 go install github.com/Gthamsrim1/kaiten/cmd/kaiten@latest` |
 | From Docker | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` |
-| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.6.3` |
+| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.7.0` |
 | Dev containers | `"features": {"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}}` |
 
 Each release publishes to all of these automatically, except Alpine, which needs the package from the release page until it is accepted into aports. Releases are signed with the key in [packaging/kaiten-release.asc](packaging/kaiten-release.asc). [packaging/README.md](packaging/README.md) covers how they are built and how to package kaiten for a distribution.
@@ -103,13 +104,17 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 
 `run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none, container:NAME, NETWORK) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt --device --gpus all --ulimit -l --stop-signal --stop-timeout --pull --log-opt`, and Docker's health check flags `--health-cmd --health-interval --health-timeout --health-start-period --health-retries --no-healthcheck`. `--add-host NAME:host-gateway` resolves to the host.
 
+In a terminal, an attached `run` (no `-d`) and a foreground `up` take two keys: `w` opens a tab showing the images still downloading in the background (`w`, `q` or Esc returns; output in the meantime is held and shown afterwards), and `d` detaches, leaving the container or services running. With `-i` the keys are Ctrl-P `w` and Ctrl-P `d`, so every other key reaches the container. Set `KAITEN_NO_KEYS=1` to turn this off ([ADR 0002](docs/adr/0002-attach-keys.md)).
+
 `-p HOST:CONTAINER` publishes on the host's IPv4 addresses; add `-p [::]:HOST:CONTAINER` for IPv6 (see [Ports and IPv6](docs/kaiten-yml.md#ports-and-ipv6)). `-P` publishes every port the image `EXPOSE`s. With neither, each exposed port is forwarded from `127.0.0.1` on the same port when that port is free, so the container is reachable from this machine but not from the network, much like Docker's bridge address; a port that is already taken is skipped with a note.
 
 `kaiten network create NAME` makes a network that containers join with `run --network NAME`. Containers on the same network reach each other by container name (each gets an address in `10.90.N.0/24`, and the `/etc/hosts` of every member is updated as containers join), can listen on the same ports, and cannot reach containers on other networks. Each still has its own outbound connection and published ports. `network connect` and `disconnect` are not supported yet. Requires `ip` from iproute2.
 
 `ps`, `images`, `volume ls`, `inspect` and `stats` accept Docker's `--format` templates (`table`, `json`, `{{.Names}}`) and `ps`, `images` and `volume ls` accept `--filter` (`name`, `label`, `status`, `health`, `ancestor`, `dangling`, `reference`). Containers with a health check, from the image's `HEALTHCHECK` or `--health-cmd`, are probed for as long as they run and show `(healthy)` or `(unhealthy)` in `ps`.
 
-`kaiten save` writes archives that both `docker load` and OCI tools accept (docker-archive plus an OCI image layout), and `kaiten load` reads `docker save` output or an OCI layout. `kaiten login` stores credentials in Docker's credential helper (`credsStore`, `credHelpers`) when one is configured, and pulls reuse existing `docker login` credentials. Pulls resume interrupted downloads. For `zstd:chunked` layers (as `podman push --compression-format zstd:chunked` writes them) kaiten reads the layer's table of contents and downloads only the files it does not already have; each file is checked against its digest and the reassembled layer against the image's diff ID, and any mismatch falls back to downloading the whole layer. An image without a linux/amd64 build runs its 386 build (arm64 hosts likewise fall back to arm). Pushes upload layers in parallel, mount layers that already exist in another repository of the registry, and send large layers in chunks.
+`kaiten save` writes archives that both `docker load` and OCI tools accept (docker-archive plus an OCI image layout), and `kaiten load` reads `docker save` output or an OCI layout. `kaiten login` stores credentials in Docker's credential helper (`credsStore`, `credHelpers`) when one is configured, and pulls reuse existing `docker login` credentials. Pulls resume interrupted downloads. For `zstd:chunked` layers (as `podman push --compression-format zstd:chunked` writes them) kaiten reads the layer's table of contents and, when at least a quarter of the layer is already stored, downloads only the files it does not have; each file is checked against its digest and the reassembled layer against the image's diff ID, and any mismatch falls back to downloading the whole layer. An image without a linux/amd64 build runs its 386 build (arm64 hosts likewise fall back to arm). Pushes upload layers in parallel, mount layers that already exist in another repository of the registry, and send large layers in chunks. `kaiten push --compression zstd:chunked` writes zstd:chunked layers instead of gzip, so the image starts lazily with kaiten and pulls partially with podman; it needs Docker 23 or newer to pull ([ADR 0003](docs/adr/0003-push-zstd-chunked.md)).
+
+`run`, `create` and `up` start zstd:chunked images without pulling them first. They fetch each layer's table of contents and start the container right away. Files are fetched in ranges as the container reads them, and each chunk is checked against its digest. A detached `kaiten __fill` downloads the rest in the background, checks the layer against the image's diff ID and stores it like a normal pull. `kaiten pull` and the commands that read layer content (`save`, `push`, `build`) finish such an image first, and `rmi` stops its background pull. A service of `up` can't reach a registry on the host's `localhost` from its pod, so an image from one finishes pulling before the service starts; `--network container:NAME` always waits for the whole image. Gzip layers are always pulled before the container starts. See [ADR 0001](docs/adr/0001-lazy-pull.md).
 
 ### Docker API
 
@@ -225,6 +230,7 @@ kaiten run (your user)
         masked paths, pivot_root, capability drop, seccomp, user switch, exec
 ```
 
+- Images started lazily are served by the same FUSE filesystem: missing chunks are fetched from the registry in ranges, checked, and kept in a staging file until the background fill moves the layer into the chunk store.
 - The shim records state, writes logs and applies restart policies. With no daemon, `--restart` applies while the shim lives; it does not restart containers after a reboot.
 - `exec` joins the container's user and pid namespaces with nsenter; a kaiten helper joins the rest, applies the container's capabilities and seccomp filter, switches user and execs the command.
 - pasta provides rootless networking and port publishing.
@@ -255,6 +261,9 @@ internal/
     layer/       OCI layer <-> entries, layer merging, whiteouts
     image/       image metadata, tags, GC, docker-archive, OCI config
     registry/    OCI distribution client (pull, push, auth)
+    lazy/        on-demand reads of zstd:chunked layers and the background fill
+    console/     attached run: detach and the pulls tab
+    zstdchunked/ writes zstd:chunked layers for push
     rofs/        read-only FUSE filesystem over an image
     container/   container definitions and state
     runtime/     user namespaces, id mapping, pods, exec, signals

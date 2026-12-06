@@ -13,6 +13,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/compat"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
@@ -121,7 +122,9 @@ func (s *Server) imageRemove(w http.ResponseWriter, r *http.Request, name string
 			out = append(out, map[string]string{"Untagged": t})
 		}
 		out = append(out, map[string]string{"Deleted": img.ID})
-		return image.Remove(img.ID)
+		err := image.Remove(img.ID)
+		lazy.Cancel(img.ID)
+		return err
 	})
 	if err != nil {
 		failErr(w, err)

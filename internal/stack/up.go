@@ -19,6 +19,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/cas"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
@@ -244,7 +245,12 @@ func (s *Stack) pull(board *progress.Board, missing []string, overlapped bool) e
 		defer func() { <-sem }()
 		row := rows[name]
 		row.Start("pulling")
-		if _, _, _, err := registry.PullWith(s.File.Services[name].Image, progress.NestedPull(board)); err != nil {
+		ref := s.File.Services[name].Image
+		img, err := registry.PullLazyWith(ref, progress.NestedPull(board))
+		if err == nil {
+			err = lazy.Start(img, ref)
+		}
+		if err != nil {
 			row.Finish(progress.Failed, "failed")
 			return fmt.Errorf("service %s: %w", name, err)
 		}

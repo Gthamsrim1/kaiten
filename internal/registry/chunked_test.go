@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	goruntime "runtime"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -64,6 +65,13 @@ func chunkedLayer(t *testing.T, files map[string]string, evil map[string]string)
 			content = []byte(bad)
 		}
 		off := blob.Len()
+		if _, bad := evil[n]; !bad && len(content) > 64<<10 {
+			entries = append(entries, chunkFrames(enc, &blob, n, content)...)
+			line, _ := json.Marshal(map[string]any{"type": 1, "name": n, "size": sp.e - sp.s})
+			split.Write(append(line, '\n'))
+			cursor = sp.e
+			continue
+		}
 		blob.Write(enc.EncodeAll(plain.Bytes()[sp.s:sp.e], nil))
 		if bad, ok := evil[n]; ok {
 			off = skippable(&blob, enc.EncodeAll([]byte(bad), nil))
@@ -76,17 +84,37 @@ func chunkedLayer(t *testing.T, files map[string]string, evil map[string]string)
 	}
 	seg(plain.Bytes()[cursor:])
 
-	tocJSON, _ := json.Marshal(layer.TOC{Version: 1, Entries: entries})
+	ts := enc.EncodeAll(split.Bytes(), nil)
+	tocJSON, _ := json.Marshal(layer.TOC{Version: 1, Entries: entries, TarSplitDigest: sha(ts)})
 	toc := enc.EncodeAll(tocJSON, nil)
 	tocOff := skippable(&blob, toc)
-	ts := enc.EncodeAll(split.Bytes(), nil)
 	tsOff := skippable(&blob, ts)
 	return blob.Bytes(), sha(plain.Bytes()), map[string]string{
 		annTOCPosition:   fmt.Sprintf("%d:%d:%d:1", tocOff, len(toc), len(tocJSON)),
 		annTOCChecksum:   sha(toc),
 		annSplitPosition: fmt.Sprintf("%d:%d:%d", tsOff, len(ts), split.Len()),
-		annSplitChecksum: sha(ts),
 	}
+}
+
+func chunkFrames(enc *zstd.Encoder, blob *bytes.Buffer, name string, content []byte) []layer.TOCEntry {
+	const size = 32 << 10
+	file := layer.TOCEntry{Type: "reg", Name: name, Mode: 0o644, Size: int64(len(content)), Digest: sha(content), Offset: int64(blob.Len())}
+	out := []layer.TOCEntry{}
+	for at := 0; at < len(content); at += size {
+		part := content[at:min(at+size, len(content))]
+		e := layer.TOCEntry{Type: "chunk", Name: name, Offset: int64(blob.Len()), ChunkOffset: int64(at), ChunkSize: int64(len(part)), ChunkDigest: sha(part)}
+		if bytes.Count(part, []byte{0}) == len(part) {
+			e.ChunkType = "zeros"
+		}
+		blob.Write(enc.EncodeAll(part, nil))
+		if at == 0 {
+			file.ChunkSize, file.ChunkDigest = e.ChunkSize, e.ChunkDigest
+			continue
+		}
+		out = append(out, e)
+	}
+	file.EndOffset = int64(blob.Len())
+	return append([]layer.TOCEntry{file}, out...)
 }
 
 func publishChunked(t *testing.T, f *fakeRegistry, tag string, files, evil map[string]string) {
@@ -173,5 +201,29 @@ func TestZstdChunkedTableMustMatchTheLayer(t *testing.T) {
 	}
 	if got := pulledFiles(t, img)["etc/motd"]; got != "hello" {
 		t.Fatalf("pulled %q: the table of contents was trusted over the layer", got)
+	}
+}
+
+func TestZstdChunkedRangesRebuildChunkedFilesWithHoles(t *testing.T) {
+	setup(t)
+	f := newFake(t, "")
+	v1 := map[string]string{"big": noise(4, 400<<10), "conf": "v=1"}
+	publishChunked(t, f, "1", v1, nil)
+	if _, err := Pull(f.host()+"/app:1", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	holes := noise(5, 40<<10) + strings.Repeat("\x00", 96<<10) + noise(6, 50<<10)
+	v2 := map[string]string{"big": v1["big"], "holes": holes, "conf": "v=2"}
+	publishChunked(t, f, "2", v2, nil)
+	f.ranged, f.full = 0, 0
+	img, err := Pull(f.host()+"/app:2", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pulledFiles(t, img); got["holes"] != holes || got["big"] != v1["big"] {
+		t.Fatal("file with zero chunks rebuilt wrongly")
+	}
+	if f.full != 1 {
+		t.Errorf("fell back to the whole layer (%d full downloads)", f.full)
 	}
 }

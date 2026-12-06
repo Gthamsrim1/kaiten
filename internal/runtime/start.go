@@ -14,9 +14,25 @@ import (
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/image"
 )
 
+type Stdio struct {
+	In, Out, Err *os.File
+	Control      *os.File
+}
+
+const ControlEnv = "KAITEN_CONTROL"
+
 func Start(c *container.Container, attach bool) (int, error) {
+	if !attach {
+		return StartWith(c, nil)
+	}
+	return StartWith(c, &Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr})
+}
+
+func StartWith(c *container.Container, stdio *Stdio) (int, error) {
+	attach := stdio != nil
 	if c.State.Status == container.Running || c.State.Status == container.Paused {
 		return 0, fmt.Errorf("container %s is already running", c.Name)
 	}
@@ -29,8 +45,12 @@ func Start(c *container.Container, attach bool) (int, error) {
 	cmd := exec.Command("/proc/self/exe", ShimCommand, c.ID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if attach {
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio.In, stdio.Out, stdio.Err
 		cmd.Env = append(os.Environ(), "KAITEN_ATTACHED=1")
+		if stdio.Control != nil {
+			cmd.ExtraFiles = []*os.File{stdio.Control}
+			cmd.Env = append(cmd.Env, ControlEnv+"=5")
+		}
 	} else {
 		cmd.SysProcAttr.Setsid = true
 	}
@@ -126,6 +146,9 @@ func startWithNetworkOf(cmd *exec.Cmd, c *container.Container, id string) (*os.F
 	}
 	if owner.State.Status != container.Running || owner.State.Pid <= 0 {
 		return nil, fmt.Errorf("network container %s is not running", owner.Name)
+	}
+	if err := image.CompleteBeforeJoin(c.Config.ImageID, false); err != nil {
+		return nil, err
 	}
 	setgroups, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", owner.State.Pid))
 	return startJoined(cmd, c, owner.State.Pid, string(setgroups) != "deny\n", true)

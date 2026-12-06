@@ -1,6 +1,6 @@
 # compose
 
-_2026-12-02T14:36Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.4.0_
+_2026-12-06T16:07Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.7.0_
 
 ## 5 python services in a chain of `after`/`depends_on` (ms, median of 3)
 
@@ -9,7 +9,7 @@ kaiten network: pod; other engines: their compose tool's default network
 
 | operation | kaiten | docker | docker-rootless | podman |
 |---|---:|---:|---:|---:|
-| up -d (create + start all) | 253 | 1187 | 1221 | 3461 |
-| up -d again (nothing changed) | 10 | 142 | 148 | 1305 |
-| memory of the running stack, settled (RSS) | 115.7 MB runtime + 160.4 MB containers | 102.4 MB runtime + 110.3 MB containers, plus 174.4 MB of daemons | 105.0 MB runtime + 110.4 MB containers, plus 203.2 MB of daemons | 10.3 MB runtime + 110.1 MB containers, plus 0.7 MB of daemons |
-| down | 131 | 1591 | 1471 | 1900 |
+| up -d (create + start all) | 413 | 1597 | 1478 | 4495 |
+| up -d again (nothing changed) | 14 | 250 | 193 | 1724 |
+| memory of the running stack, settled (RSS) | 108.9 MB runtime + 168.6 MB containers | 92.5 MB runtime + 109.9 MB containers, plus 153.5 MB of daemons | 100.9 MB runtime + 112.9 MB containers, plus 158.2 MB of daemons | 10.7 MB runtime + 112.5 MB containers, plus 0.1 MB of daemons |
+| down | 171 | 1840 | 1585 | 2257 |
