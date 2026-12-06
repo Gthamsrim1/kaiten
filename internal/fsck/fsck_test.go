@@ -107,3 +107,20 @@ func TestSampleChecksAFraction(t *testing.T) {
 		t.Fatalf("sample = %+v, %v", res, err)
 	}
 }
+
+func TestPartialImageIsNotDamaged(t *testing.T) {
+	img := setup(t)
+	d := img.Layers[0]
+	entries, err := layer.Load(image.LayerPath(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(image.LayerPath(d))
+	if err := image.SavePartial(d, entries, image.Pending{Source: "localhost:5000/app"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(true)
+	if err != nil || !res.OK() || !image.IsPartial(d) {
+		t.Fatalf("Run(true) on an image still being pulled = %+v, %v", res, err)
+	}
+}

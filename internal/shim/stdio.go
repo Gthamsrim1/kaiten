@@ -31,9 +31,17 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 	s := &stdio{log: log}
 	stdout, stderr := log.Stream("stdout"), log.Stream("stderr")
 
+	var t *terminal
+	if attached {
+		t = controlled()
+	}
+	termOut, termErr := io.Writer(os.Stdout), io.Writer(os.Stderr)
+	if t != nil {
+		termOut, termErr = t.writer(os.Stdout), t.writer(os.Stderr)
+	}
 	var out io.Writer = stdout
 	if attached {
-		out = io.MultiWriter(os.Stdout, stdout)
+		out = io.MultiWriter(termOut, stdout)
 	}
 
 	if c.Config.Tty {
@@ -51,7 +59,9 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 			if attached && c.Config.Interactive {
 				in = os.Stdin
 			}
-			if attached && pty.IsTerminal(os.Stdin) {
+			if t != nil {
+				pty.AttachTerm(s.master, in, out, t.tty, false)
+			} else if attached && pty.IsTerminal(os.Stdin) {
 				pty.Attach(s.master, in, out)
 			} else {
 				if in != nil {
@@ -64,11 +74,16 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 	}
 
 	if attached && c.Config.Interactive {
-		cmd.Stdin = os.Stdin
+		if t == nil {
+			cmd.Stdin = os.Stdin
+		} else if err := t.stdin(cmd); err != nil {
+			log.Close()
+			return nil, err
+		}
 	}
 	if attached {
-		cmd.Stdout = io.MultiWriter(os.Stdout, stdout)
-		cmd.Stderr = io.MultiWriter(os.Stderr, stderr)
+		cmd.Stdout = io.MultiWriter(termOut, stdout)
+		cmd.Stderr = io.MultiWriter(termErr, stderr)
 	} else {
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 	}

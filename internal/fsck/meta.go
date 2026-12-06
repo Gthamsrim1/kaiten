@@ -35,7 +35,7 @@ func imageOK(path string, badLayer map[string]bool) bool {
 		return false
 	}
 	for _, d := range img.Layers {
-		if badLayer[strings.TrimPrefix(d, "sha256:")] || !image.HasLayer(d) {
+		if badLayer[strings.TrimPrefix(d, "sha256:")] || !image.HasLayer(d) && !image.IsPartial(d) {
 			return false
 		}
 	}

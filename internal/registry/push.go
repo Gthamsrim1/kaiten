@@ -17,6 +17,7 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/zstdchunked"
 )
 
 type lockedWriter struct {
@@ -31,6 +32,10 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 }
 
 func Push(img *image.Image, name string, out io.Writer) error {
+	return PushAs(img, name, false, out)
+}
+
+func PushAs(img *image.Image, name string, chunked bool, out io.Writer) error {
 	ref, err := image.ParseRef(name)
 	if err != nil {
 		return err
@@ -57,7 +62,7 @@ func Push(img *image.Image, name string, out io.Writer) error {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			layers[i], diffIDs[i], errs[i] = c.pushLayer(d, st, out)
+			layers[i], diffIDs[i], errs[i] = c.pushLayer(d, st, chunked, out)
 		})
 	}
 	wg.Wait()
@@ -89,9 +94,9 @@ func Push(img *image.Image, name string, out io.Writer) error {
 	return nil
 }
 
-func (c *Client) pushLayer(d string, st *cas.Store, out io.Writer) (Descriptor, string, error) {
-	if b, ok := image.PushedBlob(d); ok {
-		desc := Descriptor{MediaType: MediaOCILayer, Digest: b.Digest, Size: b.Size}
+func (c *Client) pushLayer(d string, st *cas.Store, chunked bool, out io.Writer) (Descriptor, string, error) {
+	if b, ok := image.PushedBlob(d); ok && chunked == (len(b.Annotations) > 0) {
+		desc := Descriptor{MediaType: MediaOCILayer, Digest: b.Digest, Size: b.Size, Annotations: b.Annotations}
 		if strings.HasPrefix(b.MediaType, "application/vnd.oci.") {
 			desc.MediaType = b.MediaType
 		}
@@ -104,7 +109,13 @@ func (c *Client) pushLayer(d string, st *cas.Store, out io.Writer) (Descriptor, 
 			return desc, b.DiffID, nil
 		}
 	}
-	t, err := image.LayerTarball(d, st, true)
+	var t *image.Tarball
+	var err error
+	if chunked {
+		t, err = zstdchunked.Layer(d, st)
+	} else {
+		t, err = image.LayerTarball(d, st, true)
+	}
 	if err != nil {
 		return Descriptor{}, "", err
 	}
@@ -113,40 +124,11 @@ func (c *Client) pushLayer(d string, st *cas.Store, out io.Writer) (Descriptor, 
 		return Descriptor{}, "", err
 	}
 	image.RememberBlob(d, t, c.ref.Registry+"/"+c.ref.Repo)
-	return Descriptor{MediaType: MediaOCILayer, Digest: t.Digest, Size: t.Size}, t.DiffID, nil
-}
-
-func (c *Client) mountable(b image.Blob) (string, bool) {
-	reg, repo, ok := strings.Cut(b.Source, "/")
-	return repo, ok && reg == c.ref.Registry && repo != c.ref.Repo
-}
-
-func (c *Client) mount(digest, from string) bool {
-	req, _ := http.NewRequest("POST", c.url("blobs/uploads/")+"?mount="+digest+"&from="+from, nil)
-	resp, err := c.Do(req)
-	if err != nil {
-		return false
+	desc := Descriptor{MediaType: MediaOCILayer, Digest: t.Digest, Size: t.Size, Annotations: t.Annotations}
+	if t.MediaType != "" {
+		desc.MediaType = t.MediaType
 	}
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusAccepted {
-		if loc, err := resp.Request.URL.Parse(resp.Header.Get("Location")); err == nil {
-			del, _ := http.NewRequest("DELETE", loc.String(), nil)
-			if r, err := c.Do(del); err == nil {
-				r.Body.Close()
-			}
-		}
-	}
-	return resp.StatusCode == http.StatusCreated
-}
-
-func (c *Client) hasBlob(digest string) bool {
-	req, _ := http.NewRequest("HEAD", c.url("blobs/"+digest), nil)
-	resp, err := c.Do(req)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return desc, t.DiffID, nil
 }
 
 func digestOf(b []byte) string {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
@@ -165,7 +166,9 @@ func removeImage(name string, force bool) error {
 			fmt.Println(dimmed("○"), "untagged", t)
 		}
 		fmt.Println(good("●"), "removed image", image.ShortID(img.ID))
-		return image.Remove(img.ID)
+		err := image.Remove(img.ID)
+		lazy.Cancel(img.ID)
+		return err
 	})
 }
 

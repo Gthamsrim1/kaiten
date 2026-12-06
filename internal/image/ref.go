@@ -6,6 +6,7 @@ package image
 
 import (
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -84,3 +85,11 @@ func (r Ref) Name() string {
 }
 
 func (r Ref) String() string { return r.Name() }
+
+func onLoopback(source string) bool {
+	host, _, _ := strings.Cut(source, "/")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host == "localhost" || net.ParseIP(strings.Trim(host, "[]")).IsLoopback()
+}

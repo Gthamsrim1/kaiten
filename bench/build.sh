@@ -47,31 +47,55 @@ engine_df() {
 	(cd "$APP" && DOCKER_BUILDKIT=1 eng "$e" build -q -t bench-df:latest "$@" . >/dev/null 2>&1)
 }
 
+BUILD_RUNS=${BUILD_RUNS:-5}
+
+mean_sd() {
+	python3 -c '
+import math, sys
+vals = [x.strip() for x in sys.argv[1:] if x.strip()]
+if any(v == "FAILED" for v in vals):
+    print("FAILED")
+    sys.exit(0)
+xs = [float(v) for v in vals]
+mean = sum(xs) / len(xs)
+sd = math.sqrt(sum((x - mean) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else 0.0
+print("%.1f ± %.1f" % (mean, sd))
+' "$@"
+}
+
 scenario() {
-	local name=$1 setup=$2 out=() e
-	eval "$setup"
-	out+=("$(ms_of kaiten_yml ${NOCACHE:+--no-cache})")
-	eval "$setup"
-	out+=("$(ms_of kaiten_df ${NOCACHE:+--no-cache})")
-	for e in "${ENGINES[@]}"; do
+	local name=$1 setup=$2 r e
+	local -a k_yml=() k_df=()
+	local -A eng_times=()
+	for r in $(seq "$BUILD_RUNS"); do
 		eval "$setup"
-		out+=("$(ms_of engine_df "$e" ${NOCACHE:+--no-cache})")
+		if [ -n "${NOCACHE:-}" ]; then
+			"$K" volume rm kaiten-cache-root-cache-pip >/dev/null 2>&1 || true
+		fi
+		k_yml+=("$(ms_of kaiten_yml ${NOCACHE:+--no-cache})")
+		k_df+=("$(ms_of kaiten_df ${NOCACHE:+--no-cache})")
+		for e in "${ENGINES[@]}"; do
+			eng_times[$e]+="$(ms_of engine_df "$e" ${NOCACHE:+--no-cache}) "
+		done
+	done
+	local out=("$(mean_sd "${k_yml[@]}")" "$(mean_sd "${k_df[@]}")")
+	for e in "${ENGINES[@]}"; do
+		out+=("$(mean_sd ${eng_times[$e]})")
 	done
 	cells "$name" "${out[@]}"
 }
 
-echo "## Build time (ms, one run each, network-bound steps included)"
+echo "## Build time (ms, mean ± stddev of $BUILD_RUNS, network-bound steps included)"
 echo
 h="| scenario | kaiten.yml | kaiten build (Dockerfile)" sep="|---|---:|---:"
 for e in "${ENGINES[@]}"; do h+=" | $e build (Dockerfile)"; sep+="|---:"; done
 echo "$h |"
 echo "$sep|"
-"$K" volume rm kaiten-cache-root-cache-pip >/dev/null 2>&1 || true
 NOCACHE=1 scenario "cold (no build cache, empty pip cache)" "true"
 scenario "rebuild, nothing changed" "true"
-scenario "rebuild, app.py changed" 'echo "print(\"v2\")" > "$APP/app.py"'
-scenario "rebuild, one of 200 sources changed" 'printf "def f7():\n    return 70\n" > "$APP/src/mod7.py"'
-scenario "rebuild, dependency added (pip reruns)" 'printf "six==1.17.0\nidna==3.10\n" > "$APP/requirements.txt"'
+scenario "rebuild, app.py changed" 'echo "print(\"v$r\")" > "$APP/app.py"'
+scenario "rebuild, one of 200 sources changed" 'printf "def f7():\n    return %d\n" "$((70 + r))" > "$APP/src/mod7.py"'
+scenario "rebuild, dependency added (pip reruns)" 'printf "six==1.17.0\nidna==3.10\n# run %d\n" "$r" > "$APP/requirements.txt"'
 echo
 echo "kaiten.yml keeps pip's download cache in a cache volume across builds; the"
 echo "Dockerfile variant installs with --no-cache-dir for every engine."

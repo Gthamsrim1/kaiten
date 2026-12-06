@@ -1,20 +1,20 @@
 # vfs
 
-_2026-12-02T14:38Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.4.0_
+_2026-12-06T16:09Z, 7.1.5+kali-amd64, 16 CPUs, kaiten 0.7.0_
 
-dataset: 301M	/home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.L0ck
+dataset: 301M	/home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.a1nB
 
 ```
-Benchmark 1: /home/gautham/kaiten/kaiten vfs --repo kaiten-data import /home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.L0ck
-  Time (mean ± σ):      9.849 s ±  0.888 s    [User: 2.740 s, System: 1.841 s]
-VFS objects: 4117, repository: 311M
-Benchmark 1: /home/gautham/kaiten/kaiten import /home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.L0ck bench-data
-  Time (mean ± σ):      1.295 s ±  0.057 s    [User: 1.235 s, System: 0.061 s]
+Benchmark 1: /home/gautham/kaiten/kaiten vfs --repo kaiten-data import /home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.a1nB
+  Time (mean ± σ):     11.018 s ±  0.326 s    [User: 3.584 s, System: 2.252 s]
+VFS objects: 4122, repository: 312M
+Benchmark 1: /home/gautham/kaiten/kaiten import /home/gautham/.cache/kaiten-bench-tmp/kaiten-ds.a1nB bench-data
+  Time (mean ± σ):     281.5 ms ±  11.5 ms    [User: 3113.1 ms, System: 183.0 ms]
 Image store: 310M
-VFS objects after one import: 4117, after two: 4117 (added 0)
-Image chunks after one import: 4117, after two: 4117 (added 0)
+VFS objects after one import: 4122, after two: 4122 (added 0)
+Image chunks after one import: 4122, after two: 4122 (added 0)
 Benchmark 1: /home/gautham/kaiten/kaiten run --rm --network none alpine true
-  Time (mean ± σ):      87.9 ms ±  12.4 ms    [User: 31.4 ms, System: 41.0 ms]
+  Time (mean ± σ):      86.0 ms ±  10.7 ms    [User: 42.2 ms, System: 49.7 ms]
 Benchmark 2: /home/gautham/kaiten/kaiten run --rm --network none lazy-big true
-  Time (mean ± σ):      91.0 ms ±   9.0 ms    [User: 39.4 ms, System: 39.9 ms]
+  Time (mean ± σ):     104.4 ms ±   9.1 ms    [User: 50.3 ms, System: 58.6 ms]
 ```

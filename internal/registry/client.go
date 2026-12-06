@@ -28,6 +28,7 @@ type Client struct {
 	top    string
 
 	extraScopes []string
+	lazy        bool
 }
 
 func New(ref image.Ref, push bool) *Client {

@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/build"
+	"github.com/Gthamsrim1/kaiten/internal/console"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -141,13 +142,24 @@ func cmdUp(args []string) {
 		names = append(names, c.Name)
 	}
 	sort.Strings(names)
-	fmt.Println(dimmed("  ⟳ following logs of " + strings.Join(names, ", ") + " · Ctrl-C stops them"))
+	out, keys, hint := io.Writer(os.Stdout), (<-chan console.Event)(nil), ""
+	if console.Enabled() {
+		screen := console.NewScreen(s.File.Name, "w back · d detach (services keep running)")
+		var stop func()
+		out, hint = screen.Writer(os.Stdout), " · w pulls · d detach"
+		keys, stop = console.Listen(screen)
+		defer stop()
+	}
+	fmt.Fprintln(out, dimmed("  ⟳ following logs of "+strings.Join(names, ", ")+" · Ctrl-C stops them"+hint))
 
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	done := make(chan struct{})
-	go func() { followAll(list); close(done) }()
+	go func() { followAll(list, out); close(done) }()
 	select {
+	case <-keys:
+		fmt.Fprintln(os.Stderr, dimmed("\n  ○ detached · "+s.File.Name+" keeps running · kaiten logs -f · kaiten down"))
+	case <-done:
 	case <-sigs:
 		fmt.Fprintln(os.Stderr, dimmed("\n  ⟳ stopping "+s.File.Name+" · press Ctrl-C again to kill"))
 		go func() {
@@ -157,7 +169,6 @@ func cmdUp(args []string) {
 			}
 		}()
 		s.Stop()
-	case <-done:
 	}
 }
 
@@ -219,7 +230,7 @@ func projectImages(f *project.File, all bool) []string {
 
 var logColors = []string{"\x1b[36m", "\x1b[33m", "\x1b[32m", "\x1b[35m", "\x1b[34m", "\x1b[91m"}
 
-func followAll(list map[string]*container.Container) {
+func followAll(list map[string]*container.Container, out io.Writer) {
 	names := make([]string, 0, len(list))
 	width := 0
 	for name := range list {
@@ -245,20 +256,20 @@ func followAll(list map[string]*container.Container) {
 				mu.Lock()
 				defer mu.Unlock()
 				if !mid {
-					fmt.Print(prefix)
+					fmt.Fprint(out, prefix)
 				}
-				os.Stdout.Write(e.Line)
+				out.Write(e.Line)
 				if mid = e.Partial; !mid {
-					fmt.Println()
+					fmt.Fprintln(out)
 				}
 				return nil
 			})
 			mu.Lock()
 			if mid {
-				fmt.Println()
+				fmt.Fprintln(out)
 			}
 			if done, err := container.Load(c.ID); err == nil {
-				fmt.Println(dimmed(fmt.Sprintf("%-*s ○ exited with code %d", width, name, done.State.ExitCode)))
+				fmt.Fprintln(out, dimmed(fmt.Sprintf("%-*s ○ exited with code %d", width, name, done.State.ExitCode)))
 			}
 			mu.Unlock()
 		}()

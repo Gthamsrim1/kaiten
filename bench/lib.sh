@@ -16,7 +16,23 @@ mkdir -p "$OUT"
 k() { "$K" "$@" 2> >(grep -v 'newuidmap not found' >&2); }
 
 export CONTAINERS_REGISTRIES_CONF=$BENCH_DIR/registries.conf
-ecmd() { case $1 in docker-rootless) echo "docker --context rootless" ;; *) echo "$1" ;; esac; }
+NB=${NYDUS_BENCH:-$HOME/.local/opt/nydus-bench}
+NB_REG=localhost:${NB_PORT:-5001}/nb
+NB_RESET=/usr/local/sbin/kaiten-bench-nydus-reset
+nydus_ready() {
+	[ -S /run/containerd-nydus/containerd-nydus-grpc.sock ] && sudo -n "$NB/bin/nerdctl" --version >/dev/null 2>&1 &&
+		curl -sf "http://${NB_REG%/nb}/v2/" >/dev/null
+}
+nydus_reset() { sudo -n "$NB_RESET" >/dev/null 2>&1; }
+unset DOCKER_HOST DOCKER_CONTEXT
+ecmd() {
+	case $1 in
+	docker) echo "docker --context default" ;;
+	docker-rootless) echo "docker --context rootless" ;;
+	nydus) echo "$BENCH_DIR/nydus" ;;
+	*) echo "$1" ;;
+	esac
+}
 eng() {
 	local e=$1
 	shift
@@ -135,10 +151,13 @@ dir_mb() { du -sb "$1" 2>/dev/null | awk '{printf "%.1f", $1/1048576}'; }
 dir_alloc_mb() { du -s -B1 "$1" 2>/dev/null | awk '{printf "%.1f", $1/1048576}'; }
 
 images_mb() {
-	eng "$1" system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images" {print $2}' | python3 -c '
+	eng "$1" system df --format '{{.Type}} {{.Size}}' 2>/dev/null | awk '$1=="Images" {print $2}' | python3 -c '
 import re, sys
 s = sys.stdin.read().strip()
 m = re.match(r"([\d.]+)\s*([kMGT]?B)", s)
+if not m:
+    print("n/a")
+    sys.exit(0)
 mult = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}[m.group(2)]
 print("%.1f" % (float(m.group(1)) * mult / 1048576))'
 }

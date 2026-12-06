@@ -39,12 +39,21 @@ func Open(pts string) (master, slave *os.File, err error) {
 }
 
 func Attach(master *os.File, stdin io.Reader, stdout io.Writer) {
-	if restore, err := MakeRaw(os.Stdin); err == nil {
-		defer restore()
+	AttachTerm(master, stdin, stdout, os.Stdin, true)
+}
+
+func AttachTerm(master *os.File, stdin io.Reader, stdout io.Writer, term *os.File, raw bool) {
+	if raw {
+		if restore, err := MakeRaw(term); err == nil {
+			defer restore()
+		}
 	}
 
 	resize := func() {
-		if ws, err := unix.IoctlGetWinsize(int(os.Stdin.Fd()), unix.TIOCGWINSZ); err == nil {
+		if term == nil {
+			return
+		}
+		if ws, err := unix.IoctlGetWinsize(int(term.Fd()), unix.TIOCGWINSZ); err == nil {
 			unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, ws)
 		}
 	}

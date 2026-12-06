@@ -6,6 +6,7 @@ package shim
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -121,4 +122,11 @@ func hostGateway(network string) string {
 		}
 	}
 	return "127.0.0.1"
+}
+
+func resolveThroughPasta() {
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, net.JoinHostPort(runtime.DNSForward, "53"))
+	}}
 }

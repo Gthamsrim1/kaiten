@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gthamsrim1/kaiten/internal/console"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/network"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -77,7 +79,13 @@ func newRunFlags(name string) *runFlags {
 func cmdRun(args []string) {
 	f := newRunFlags("run")
 	c := f.create(f.parse(args))
-	code, err := runtime.Start(c, !*f.detach)
+	var code int
+	var err error
+	if !*f.detach && console.Enabled() {
+		code, err = console.Run(c)
+	} else {
+		code, err = runtime.Start(c, !*f.detach)
+	}
 	if err != nil {
 		fatal(err)
 	}
@@ -128,8 +136,11 @@ func (f *runFlags) create(args []string) *container.Container {
 		f.Usage()
 		os.Exit(1)
 	}
-	img, err := registry.Ensure(args[0], *f.pull, os.Stderr)
+	img, err := registry.EnsureLazy(args[0], *f.pull, os.Stderr)
 	if err != nil {
+		fatal(err)
+	}
+	if err := lazy.Start(img, args[0]); err != nil {
 		fatal(err)
 	}
 	cfg, err := f.config(img, args[0], args[1:])

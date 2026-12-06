@@ -122,6 +122,7 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 		container.SaveState(c.ID, c.State)
 
 		if !restart {
+			closeRemote()
 			if c.Config.AutoRemove {
 				removeSelf(c)
 			}

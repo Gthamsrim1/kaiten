@@ -5,7 +5,6 @@ IMAGES=(${IMAGES:-alpine nginx:alpine python:3-alpine redis:alpine postgres:16-a
 
 export KAITEN_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/kaiten-pull.XXXX")
 
-COLD_PULL=${COLD_PULL:-${DOCKER_COLD_PULL:-0}}
 declare -A before total pulled
 cleanup() {
 	rm -rf "$KAITEN_ROOT"
@@ -16,9 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 for e in "${ENGINES[@]}"; do
-	if [ "$COLD_PULL" = 1 ]; then
-		for img in "${IMAGES[@]}"; do eng "$e" rmi -f "$img" >/dev/null 2>&1; done
-	fi
+	for img in "${IMAGES[@]}"; do eng "$e" rmi -f "$img" "localhost/$img" >/dev/null 2>&1 || true; done
 	before[$e]=$(images_mb "$e")
 	total[$e]=0
 done
@@ -39,7 +36,7 @@ for img in "${IMAGES[@]}"; do
 	fi
 	for e in "${ENGINES[@]}"; do
 		if eng "$e" image inspect "$img" >/dev/null 2>&1; then
-			if [ "$COLD_PULL" = 1 ]; then out+=("not removed"); else out+=("already present"); fi
+			out+=("not removed")
 			continue
 		fi
 		d=$(ms_of eng "$e" pull -q "$img")

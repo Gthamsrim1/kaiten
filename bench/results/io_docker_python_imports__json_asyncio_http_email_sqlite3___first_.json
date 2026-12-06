@@ -1,27 +1,27 @@
 {
   "results": [
     {
-      "command": "docker exec io sh -c 'python -c \"import json, asyncio, http.server, email.mime.text, sqlite3\"'",
-      "mean": 1.3409790632,
-      "stddev": 0.037282273660266756,
-      "median": 1.339494111,
-      "user": 0.0659062,
-      "system": 0.009387200000000002,
-      "min": 1.29789792,
-      "max": 1.391721078,
+      "command": "docker --context default exec io sh -c 'python -c \"import json, asyncio, http.server, email.mime.text, sqlite3\"'",
+      "mean": 1.770316546,
+      "stddev": 0.10686267442665909,
+      "median": 1.819997795,
+      "user": 0.07571699999999999,
+      "system": 0.019039,
+      "min": 1.644537058,
+      "max": 1.881988261,
       "times": [
-        1.361426807,
-        1.3143554,
-        1.391721078,
-        1.29789792,
-        1.339494111
+        1.837047589,
+        1.644537058,
+        1.668012027,
+        1.881988261,
+        1.819997795
       ],
       "memory_usage_byte": [
-        37609472,
-        38125568,
-        39288832,
-        40357888,
-        40357888
+        33116160,
+        36380672,
+        36380672,
+        36380672,
+        36380672
       ],
       "exit_codes": [
         0,

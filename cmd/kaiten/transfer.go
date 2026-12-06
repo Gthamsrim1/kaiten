@@ -79,15 +79,20 @@ func cmdLoad(args []string) {
 }
 
 func cmdPush(args []string) {
-	names := newCommand("push", "IMAGE[:TAG]").parse(args)
+	cmd := newCommand("push", "[OPTIONS] IMAGE[:TAG]")
+	compression := cmd.string("compression", "gzip", "layer compression: gzip, or zstd:chunked so kaiten and podman can start the image before it is pulled (needs Docker 23 or newer to pull)")
+	names := cmd.parse(args)
 	if len(names) != 1 {
 		fatalf("push requires exactly one image")
+	}
+	if *compression != "gzip" && *compression != "zstd:chunked" {
+		fatalf("--compression must be gzip or zstd:chunked")
 	}
 	img, err := image.Get(names[0])
 	if err != nil {
 		fatal(err)
 	}
-	if err := registry.Push(img, names[0], os.Stdout); err != nil {
+	if err := registry.PushAs(img, names[0], *compression == "zstd:chunked", os.Stdout); err != nil {
 		fatal(err)
 	}
 }

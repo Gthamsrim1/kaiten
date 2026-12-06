@@ -41,6 +41,7 @@ type Entry struct {
 	Rdev   uint64
 	Chunks []store.ChunkRef
 	Xattrs map[string][]byte
+	Remote *Remote
 }
 
 func Save(path string, entries []Entry) error {

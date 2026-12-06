@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
 )
@@ -95,4 +96,37 @@ func (c *Client) uploadChunks(loc *url.URL, body io.ReaderAt, size int64) (*url.
 		loc, off = next, off+n
 	}
 	return loc, nil
+}
+
+func (c *Client) mountable(b image.Blob) (string, bool) {
+	reg, repo, ok := strings.Cut(b.Source, "/")
+	return repo, ok && reg == c.ref.Registry && repo != c.ref.Repo
+}
+
+func (c *Client) mount(digest, from string) bool {
+	req, _ := http.NewRequest("POST", c.url("blobs/uploads/")+"?mount="+digest+"&from="+from, nil)
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusAccepted {
+		if loc, err := resp.Request.URL.Parse(resp.Header.Get("Location")); err == nil {
+			del, _ := http.NewRequest("DELETE", loc.String(), nil)
+			if r, err := c.Do(del); err == nil {
+				r.Body.Close()
+			}
+		}
+	}
+	return resp.StatusCode == http.StatusCreated
+}
+
+func (c *Client) hasBlob(digest string) bool {
+	req, _ := http.NewRequest("HEAD", c.url("blobs/"+digest), nil)
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }

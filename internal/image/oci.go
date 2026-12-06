@@ -38,10 +38,12 @@ func OCIConfig(img *Image, diffIDs []string) []byte {
 }
 
 type Tarball struct {
-	File   *os.File
-	DiffID string
-	Digest string
-	Size   int64
+	File        *os.File
+	DiffID      string
+	Digest      string
+	Size        int64
+	MediaType   string
+	Annotations map[string]string
 }
 
 func (t *Tarball) Close() {
@@ -50,6 +52,11 @@ func (t *Tarball) Close() {
 }
 
 func LayerTarball(digest string, st *cas.Store, gz bool) (*Tarball, error) {
+	if IsPartial(digest) && FinishLayer != nil {
+		if err := FinishLayer(digest); err != nil {
+			return nil, err
+		}
+	}
 	entries, err := layer.Load(LayerPath(digest))
 	if err != nil {
 		return nil, err
@@ -98,11 +105,12 @@ func (c *countWriter) Write(p []byte) (int, error) {
 }
 
 type Blob struct {
-	DiffID    string
-	Digest    string
-	Size      int64
-	Source    string `json:",omitempty"`
-	MediaType string `json:",omitempty"`
+	DiffID      string
+	Digest      string
+	Size        int64
+	Source      string            `json:",omitempty"`
+	MediaType   string            `json:",omitempty"`
+	Annotations map[string]string `json:",omitempty"`
 }
 
 func indexPath(kind, digest string) string {
@@ -146,7 +154,8 @@ func LayerByDiffID(diffID string) (string, bool) {
 }
 
 func RememberBlob(digest string, t *Tarball, source string) {
-	rememberBlob(digest, Blob{DiffID: t.DiffID, Digest: t.Digest, Size: t.Size, Source: source})
+	rememberBlob(digest, Blob{DiffID: t.DiffID, Digest: t.Digest, Size: t.Size, Source: source,
+		MediaType: t.MediaType, Annotations: t.Annotations})
 	if t.Digest != digest && !HasLayer(t.Digest) {
 		os.Link(LayerPath(digest), LayerPath(t.Digest))
 	}
