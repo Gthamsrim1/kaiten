@@ -31,12 +31,12 @@ images:
 		t.Fatalf("rebuild did not use the cache: %s", r.err)
 	}
 
-	ok(t, "builder", "prune", "--keep-duration", "1h")
+	ok(t, "builder", "prune", "-f", "--keep-duration", "1h")
 	if r := inDir(t, dir, "build"); !strings.Contains(r.err, "◍ reused") {
 		t.Errorf("--keep-duration 1h dropped recent cache: %s", r.err)
 	}
 
-	ok(t, "builder", "prune")
+	ok(t, "builder", "prune", "-f")
 	if !strings.Contains(ok(t, "images"), "bprune-app") {
 		t.Fatal("builder prune removed the tagged image")
 	}
@@ -47,7 +47,7 @@ images:
 		t.Errorf("build after prune still reused the cache: %s", r.err)
 	}
 
-	ok(t, "builder", "prune", "-a")
+	ok(t, "builder", "prune", "-a", "-f")
 	if strings.Contains(ok(t, "volume", "ls"), "kaiten-cache-var-cache-bprune") {
 		t.Error("builder prune -a kept the cache mount")
 	}

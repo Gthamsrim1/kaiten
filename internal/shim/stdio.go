@@ -5,19 +5,24 @@
 package shim
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 
+	"github.com/Gthamsrim1/kaiten/internal/attach"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/logfile"
 	"github.com/Gthamsrim1/kaiten/internal/pty"
+	"golang.org/x/sys/unix"
 )
 
 type stdio struct {
 	log    *logfile.Writer
+	hub    attach.Hub
+	code   int
 	master *os.File
 	slave  *os.File
 	wg     sync.WaitGroup
@@ -29,7 +34,8 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 		return nil, err
 	}
 	s := &stdio{log: log}
-	stdout, stderr := log.Stream("stdout"), log.Stream("stderr")
+	stdout := io.MultiWriter(log.Stream("stdout"), s.hub.Stream(attach.Stdout))
+	stderr := io.MultiWriter(log.Stream("stderr"), s.hub.Stream(attach.Stderr))
 
 	var t *terminal
 	if attached {
@@ -39,7 +45,7 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 	if t != nil {
 		termOut, termErr = t.writer(os.Stdout), t.writer(os.Stderr)
 	}
-	var out io.Writer = stdout
+	out := stdout
 	if attached {
 		out = io.MultiWriter(termOut, stdout)
 	}
@@ -52,6 +58,12 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = s.slave, s.slave, s.slave
 
 		cmd.Env = append(os.Environ(), "KAITEN_PTY="+filepath.Base(s.slave.Name()))
+		s.hub.Resize = func(rows, cols uint16) {
+			unix.IoctlSetWinsize(int(s.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: cols})
+		}
+		if c.Config.Interactive {
+			s.hub.In = s.master
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -70,13 +82,19 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 				io.Copy(out, s.master)
 			}
 		}()
-		return s, nil
+		return s, s.listen(c)
 	}
 
-	if attached && c.Config.Interactive {
-		if t == nil {
+	if c.Config.Interactive {
+		switch {
+		case !attached:
+			s.hub.In, err = cmd.StdinPipe()
+		case t == nil:
 			cmd.Stdin = os.Stdin
-		} else if err := t.stdin(cmd); err != nil {
+		default:
+			s.hub.In, err = t.stdin(cmd)
+		}
+		if err != nil {
 			log.Close()
 			return nil, err
 		}
@@ -87,7 +105,15 @@ func newStdio(c *container.Container, rootfs string, attached bool, cmd *exec.Cm
 	} else {
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 	}
-	return s, nil
+	return s, s.listen(c)
+}
+
+func (s *stdio) listen(c *container.Container) error {
+	if err := s.hub.Listen(c.ID); err != nil {
+		s.log.Close()
+		return fmt.Errorf("attach socket: %w", err)
+	}
+	return nil
 }
 
 func (s *stdio) close() {
@@ -95,6 +121,7 @@ func (s *stdio) close() {
 		s.slave.Close()
 	}
 	s.wg.Wait()
+	s.hub.Close(s.code)
 	if s.master != nil {
 		s.master.Close()
 	}

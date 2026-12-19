@@ -15,9 +15,10 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/pid1"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"github.com/Gthamsrim1/kaiten/internal/shim"
+	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
-var version = "0.7.0"
+var version = "0.9.0"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -28,21 +29,22 @@ var commands = map[string]func([]string){
 	"pull": cmdPull, "images": cmdImages, "rmi": cmdRmi, "tag": cmdTag, "import": cmdImport,
 	"login": cmdLogin, "logout": cmdLogout, "save": cmdSave, "load": cmdLoad,
 	"push": cmdPush, "commit": cmdCommit, "build": cmdBuild, "up": cmdUp, "down": cmdDown,
-	"volume": cmdVolume, "network": cmdNetwork, "system": cmdSystem, "info": func([]string) { cmdInfo() },
-	"doctor": cmdDoctor, "self-update": cmdSelfUpdate, "generate": cmdGenerate, "builder": cmdBuilder,
+	"volume": cmdVolume, "network": cmdNetwork, "system": cmdSystem, "info": cmdInfo,
+	"why": cmdWhy, "debug": cmdDebug, "attach": cmdAttach, "update": cmdUpdate, "history": cmdHistory, "diff": cmdDiff,
+	"doctor": cmdDoctor, "undo": cmdUndo, "self-update": cmdSelfUpdate, "generate": cmdGenerate, "builder": cmdBuilder,
 	"vfs":     cmdVFS,
 	"version": cmdVersion,
 	"image": func(args []string) {
-		sub := map[string]func([]string){"ls": cmdImages, "pull": cmdPull, "rm": cmdRmi,
+		sub := map[string]func([]string){"ls": cmdImages, "df": cmdImagesDF, "pull": cmdPull, "rm": cmdRmi,
 			"tag": cmdTag, "prune": cmdImagePrune, "inspect": cmdInspect, "import": cmdImport,
-			"save": cmdSave, "load": cmdLoad, "push": cmdPush}
+			"save": cmdSave, "load": cmdLoad, "push": cmdPush, "history": cmdHistory}
 		dispatch(sub, args)
 	},
 }
 
 func init() {
 	commands["container"] = func(args []string) {
-		sub := map[string]func([]string){"ls": cmdPs, "prune": func(a []string) { cmdSystem(append([]string{"prune"}, a...)) }}
+		sub := map[string]func([]string){"ls": cmdPs, "prune": containerPrune}
 		for k, v := range commands {
 			if _, ok := sub[k]; !ok {
 				sub[k] = v
@@ -95,6 +97,9 @@ func main() {
 		return
 	}
 	home.Protect()
+	if os.Args[1] != "undo" {
+		trash.Expire()
+	}
 	dispatch(commands, os.Args[1:])
 }
 
@@ -122,11 +127,12 @@ func usage() {
 
   containers   run  create  start  stop  restart  kill  rm  ps  logs  exec
                inspect  wait  pause  unpause  top  stats  cp  rename  port  export
+               attach  update  diff  why  debug
   images       pull  push  images  rmi  tag  build  import  save  load  commit
-               builder prune
+               history                 builder prune
   projects     build  up  down                         (kaiten.yml or a Dockerfile)
   system       volume  network  system df|prune|info|check|boot|service  login  logout  vfs  version
-               doctor  self-update  generate systemd
+               undo  doctor  self-update  generate systemd
 
   kaiten COMMAND --help shows the options of a command.
 `)

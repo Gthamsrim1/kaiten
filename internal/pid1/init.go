@@ -39,7 +39,7 @@ func Main(id string) error {
 	cfg := c.Config
 	rootfs := container.Dir(id, "rootfs")
 
-	if err := mountKernelFS(rootfs, cfg.Network != "host", cfg.Privileged); err != nil {
+	if err := mountKernelFS(rootfs, cfg.Network != "host", cfg.Privileged, cfg.Sysctls); err != nil {
 		return err
 	}
 	if err := pivot(rootfs, cfg.ReadOnly); err != nil {
@@ -65,6 +65,12 @@ func Main(id string) error {
 	u, err := passwd.Lookup("/", cfg.User)
 	if err != nil {
 		return err
+	}
+	if err := u.AddGroups("/", cfg.GroupAdd); err != nil {
+		return err
+	}
+	if denied, _ := os.ReadFile("/proc/self/setgroups"); len(cfg.GroupAdd) > 0 && string(denied) == "deny\n" {
+		return fmt.Errorf("--group-add needs multiple uids mapped: install uidmap")
 	}
 	env := environ(cfg, u)
 

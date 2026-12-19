@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gthamsrim1/kaiten/internal/allownet"
 	"github.com/Gthamsrim1/kaiten/internal/console"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -25,7 +26,8 @@ type runFlags struct {
 	*command
 	name, user, workdir, hostname, network, entrypoint, restart, memory, pull, stopSignal, gpus   *string
 	env, envFile, volumes, tmpfs, ports, dns, hosts, labels, capAdd, capDrop, securityOpt, logOpt *list
-	devices, ulimits                                                                              *list
+	devices, ulimits, mounts, groups, sysctls, allowNet                                           *list
+	shmSize                                                                                       *string
 	detach, interactive, tty, rm, readOnly, init, privileged, publishAll                          *bool
 	cpus                                                                                          *string
 	pids, stopTimeout                                                                             *int
@@ -41,6 +43,7 @@ func newRunFlags(name string) *runFlags {
 		workdir:     c.string("w,workdir", "", "working directory inside the container"),
 		hostname:    c.string("h,hostname", "", "container hostname"),
 		network:     c.string("network,net", "", "network: pasta (default), host, none, container:NAME"),
+		allowNet:    c.list("allow-net", "block all traffic except to this site: NAME (ports 80 and 443) or NAME:PORT"),
 		gpus:        c.string("gpus", "", "'all' passes the host's GPU devices through"),
 		devices:     c.list("device", "add a host device: /dev/HOST[:/dev/CONTAINER][:rwm]"),
 		ulimits:     c.list("ulimit", "set a resource limit: NAME=SOFT[:HARD], e.g. nofile=1024:2048"),
@@ -55,6 +58,10 @@ func newRunFlags(name string) *runFlags {
 		env:         c.list("e,env", "set environment variable (KEY=VALUE or KEY)"),
 		envFile:     c.list("env-file", "read environment variables from a file"),
 		volumes:     c.list("v,volume", "bind mount or named volume: SRC:DST[:ro]"),
+		mounts:      c.list("mount", "type=bind|volume|tmpfs,source=SRC,target=DST[,readonly][,tmpfs-size=64m]"),
+		shmSize:     c.string("shm-size", "", "size of /dev/shm (default 64m)"),
+		groups:      c.list("group-add", "add the user to another group, by name or GID"),
+		sysctls:     c.list("sysctl", "set a kernel option of the container: net.core.somaxconn=1024"),
 		tmpfs:       c.list("tmpfs", "mount a tmpfs at the path"),
 		ports:       c.list("p,publish", "publish a port: [IP:]HOST:CONTAINER[/udp]"),
 		dns:         c.list("dns", "custom DNS server"),
@@ -163,7 +170,7 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 		Interactive: *f.interactive, Network: *f.network, DNS: *f.dns, ExtraHosts: *f.hosts,
 		ReadOnly: *f.readOnly, AutoRemove: *f.rm, StopSignal: ic.StopSignal, StopTimeout: *f.stopTimeout,
 		Restart: *f.restart, PidsLimit: int64(*f.pids), Init: *f.init, Privileged: *f.privileged,
-		CapAdd: *f.capAdd, CapDrop: *f.capDrop, Labels: map[string]string{},
+		CapAdd: *f.capAdd, CapDrop: *f.capDrop, GroupAdd: *f.groups, Labels: map[string]string{},
 	}
 
 	entrypoint := ic.Entrypoint
@@ -216,6 +223,26 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 	if cfg.Mounts, err = container.ParseMounts(*f.volumes, *f.tmpfs); err != nil {
 		return cfg, err
 	}
+	for _, spec := range *f.mounts {
+		m, err := container.ParseMount(spec)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Mounts = append(cfg.Mounts, m)
+	}
+	if cfg.ShmSize, err = container.ParseBytes(*f.shmSize); err != nil {
+		return cfg, err
+	}
+	for _, s := range *f.sysctls {
+		k, v, ok := strings.Cut(s, "=")
+		if !ok {
+			return cfg, fmt.Errorf("invalid --sysctl %q (want NAME=VALUE)", s)
+		}
+		if cfg.Sysctls == nil {
+			cfg.Sysctls = map[string]string{}
+		}
+		cfg.Sysctls[k] = v
+	}
 	if cfg.Ports, err = container.ParsePorts(*f.ports, *f.publishAll, ic.ExposedPorts); err != nil {
 		return cfg, err
 	}
@@ -228,11 +255,23 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 	if cfg.Healthcheck, err = f.health.apply(ic.Healthcheck); err != nil {
 		return cfg, err
 	}
+	if cfg.AllowNet, err = allownet.Parse(*f.allowNet); err != nil {
+		return cfg, err
+	}
+	if len(cfg.AllowNet) > 0 {
+		if cfg.Network != "" && cfg.Network != "none" || len(cfg.Ports) > 0 || cfg.WantsHostGateway() {
+			return cfg, errors.New("--allow-net cannot be combined with --network, published ports or host-gateway")
+		}
+		cfg.Network = "none"
+	}
 	if n, nerr := network.Get(cfg.Network); nerr == nil {
 		cfg.Pod, cfg.Network = network.PodName(n.Name), "pasta"
 		cfg.Networks = []container.Attachment{{Network: n.Name, Bridge: network.Bridge}}
 	}
 	if cfg.Network, err = pickNetwork(cfg.Network, len(cfg.Ports) > 0); err != nil {
+		return cfg, err
+	}
+	if err := container.CheckSysctls(cfg.Sysctls, cfg.Network); err != nil {
 		return cfg, err
 	}
 	if cfg.Network == "pasta" && len(*f.ports) == 0 && !*f.publishAll {

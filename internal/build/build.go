@@ -130,7 +130,12 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 
 	ctx := b.path(r.Context)
 	n := 1
+	var history []image.History
+	if st.img != nil {
+		history = st.img.LayerHistory()
+	}
 	for _, step := range r.Steps {
+		before := st.layers()
 		if b.cancelled() {
 			return nil, errCancelled
 		}
@@ -150,6 +155,7 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 			}
 			return nil, err
 		}
+		history = image.Record(history, before, st.layers(), describe(step))
 		if row != nil {
 			if cached {
 				row.Finish(progress.Cached, "")
@@ -164,7 +170,7 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	img.Intermediate = false
+	img.Intermediate, img.History = false, history
 	if err := image.Save(img); err != nil {
 		return nil, err
 	}
@@ -312,6 +318,13 @@ func finish(st *state, r *project.Recipe) {
 	if r.Health != nil {
 		st.cfg.Healthcheck = r.Health
 	}
+}
+
+func (st *state) layers() int {
+	if st.img == nil {
+		return 0
+	}
+	return len(st.img.Layers)
 }
 
 func (st *state) commitLayer(entries []layer.Entry) (bool, error) {

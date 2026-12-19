@@ -80,6 +80,13 @@ func ago(t time.Time) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
+func built(t time.Time) string {
+	if t.Unix() <= 0 {
+		return "unknown"
+	}
+	return ago(t) + " ago"
+}
+
 const banner = `
    ●─○─●─○─●─○─●   kaiten
    ╰─────────────╯  rootless containers, served on a revolving belt

@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 	if ids, _ := exec.Command(bin, "ps", "-aq").Output(); len(ids) > 0 {
 		exec.Command(bin, append([]string{"rm", "-f"}, strings.Fields(string(ids))...)...).Run()
 	}
+	exec.Command(bin, "volume", "prune", "-a", "-f").Run()
+	exec.Command(bin, "undo", "--empty", "-f").Run()
 	exec.Command(bin, "__ns", "rm", dir).Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

@@ -142,7 +142,7 @@ func TestPrune(t *testing.T) {
 	ok(t, "run", "--name", "done", "--network", "none", image, "true")
 	ok(t, "tag", image, "prunable:1")
 	ok(t, "rmi", "prunable:1")
-	out := ok(t, "system", "prune")
+	out := ok(t, "system", "prune", "-f")
 	if !strings.Contains(out, "○ removed container done") {
 		t.Errorf("system prune: %s", out)
 	}

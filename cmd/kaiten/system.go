@@ -9,13 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
-	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
-	"github.com/Gthamsrim1/kaiten/internal/progress"
 )
 
 func cmdSystem(args []string) {
@@ -24,20 +21,11 @@ func cmdSystem(args []string) {
 	}
 	switch args[0] {
 	case "df":
-		systemDF()
+		systemDF(args[1:])
 	case "prune":
-		list, _ := container.List()
-		for _, c := range list {
-			if c.State.Status == container.Exited || c.State.Status == container.Created {
-				if err := removeContainer(c, false); err == nil {
-					fmt.Println(dimmed("○"), "removed container", c.Name)
-				}
-			}
-		}
-		pruneBuildCache(0, false)
-		cmdImagePrune(args[1:])
+		systemPrune(args[1:])
 	case "info":
-		cmdInfo()
+		cmdInfo(args[1:])
 	case "check":
 		systemCheck(args[1:])
 	case "boot":
@@ -49,37 +37,8 @@ func cmdSystem(args []string) {
 	}
 }
 
-func systemDF() {
-	logical, onDisk, err := image.Usage()
-	if err != nil {
-		fatal(err)
-	}
-	imgs, _ := image.List()
-	list, _ := container.List()
-	fmt.Println()
-	table("  ", [][]string{
-		{accent("images"), fmt.Sprint(len(imgs)), progress.Human(onDisk) + dimmed(" on disk"), dimmed(progress.Human(logical) + " unpacked")},
-		{accent("containers"), fmt.Sprint(len(list)), progress.Human(dirSize(home.Path("containers"))) + dimmed(" on disk"), ""},
-		{accent("volumes"), fmt.Sprint(len(volumes())), progress.Human(dirSize(home.Path("volumes"))) + dimmed(" on disk"), ""},
-	})
-	if logical > 0 && onDisk < logical {
-		fmt.Println()
-		fmt.Println(dimmed(fmt.Sprintf("  shared chunks and zstd keep images at %.0f%% of their unpacked size", 100*float64(onDisk)/float64(logical))))
-	}
-}
-
-func dirSize(dir string) int64 {
-	var n int64
-	filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			n += info.Size()
-		}
-		return nil
-	})
-	return n
-}
-
-func cmdInfo() {
+func cmdInfo(args []string) {
+	newCommand("info", "").parse(args)
 	_, nsErr := os.Stat("/usr/bin/newuidmap")
 	yes := func(ok bool, what string) string {
 		if ok {

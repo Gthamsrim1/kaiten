@@ -26,6 +26,8 @@ type Pod struct {
 	Pid   int
 	Full  bool
 	Ports []container.Port
+
+	HostGateway bool `json:",omitempty"`
 }
 
 const PodCommand = "__pod"
@@ -44,7 +46,7 @@ func LoadPod(name string) (*Pod, error) {
 	return &p, nil
 }
 
-func CreatePod(name string, ports []container.Port, network string) (*Pod, error) {
+func CreatePod(name string, ports []container.Port, network string, hostGateway bool) (*Pod, error) {
 	if p, err := LoadPod(name); err == nil {
 		return p, nil
 	}
@@ -57,14 +59,14 @@ func CreatePod(name string, ports []container.Port, network string) (*Pod, error
 	if err := awaitReady(ready); err != nil {
 		return nil, err
 	}
-	p := &Pod{Name: name, Pid: cmd.Process.Pid, Ports: ports}
+	p := &Pod{Name: name, Pid: cmd.Process.Pid, Ports: ports, HostGateway: hostGateway}
 	setgroups, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", p.Pid))
 	p.Full = string(setgroups) != "deny\n"
 	cmd.Process.Release()
 
 	if network == "pasta" {
 		os.MkdirAll(home.Path("pods"), 0o755)
-		if err := StartPasta(p.Pid, ports, true, false, pastaPidPath(name)); err != nil {
+		if err := StartPasta(p.Pid, ports, true, hostGateway, pastaPidPath(name)); err != nil {
 			syscall.Kill(p.Pid, syscall.SIGKILL)
 			return nil, err
 		}
@@ -123,21 +125,23 @@ func StopPasta(pidFile string) {
 	os.Remove(pidFile)
 }
 
-func RepairPod(p *Pod, ports []container.Port) (string, error) {
+func RepairPod(p *Pod, ports []container.Port, hostGateway bool) (string, error) {
 	why := ""
 	switch {
 	case pastaPid(p.Name) == 0:
 		why = "network restarted"
 	case !slices.Equal(p.Ports, ports):
 		why = "ports updated"
+	case p.HostGateway != hostGateway:
+		why = "host access updated"
 	default:
 		return "", nil
 	}
 	stopPasta(p.Name)
-	if err := StartPasta(p.Pid, ports, true, false, pastaPidPath(p.Name)); err != nil {
+	if err := StartPasta(p.Pid, ports, true, hostGateway, pastaPidPath(p.Name)); err != nil {
 		return "", err
 	}
-	p.Ports = ports
+	p.Ports, p.HostGateway = ports, hostGateway
 	return why, home.WriteJSON(podPath(p.Name), p)
 }
 

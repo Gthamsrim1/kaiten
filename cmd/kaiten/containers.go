@@ -15,6 +15,7 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
 func eachContainer(names []string, fn func(c *container.Container) error) {
@@ -108,6 +109,11 @@ func removeContainer(c *container.Container, force bool) error {
 		runtime.Kill(c, 9)
 		runtime.Wait(c, 10*time.Second)
 	}
+	runtime.KillAll(c)
+	return trash.Put(container.Dir(c.ID))
+}
+
+func deleteContainer(c *container.Container) error {
 	runtime.KillAll(c)
 	return runtime.Remove(container.Dir(c.ID))
 }

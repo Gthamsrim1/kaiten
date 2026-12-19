@@ -14,7 +14,7 @@ Kaiten is a daemonless, rootless container engine that runs Docker images. It ru
 
 It is built for the development loop and for small machines: rebuilds, `exec`, `ps` and `up`/`down` are several times faster than Docker's, and nothing runs in the background. Docker is still faster at the first full read of a large file in a fresh container and at copying a large file up into a container's writable layer, and Podman uses less memory per running container (see below).
 
-> **Project Status:** Beta (v0.7.0)
+> **Project Status:** Beta (v0.9.0)
 
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
@@ -68,7 +68,7 @@ With a package manager, which also installs the dependencies and keeps kaiten up
 | mise, eget, ubi | `mise use -g ubi:Gthamsrim1/kaiten`, `eget Gthamsrim1/kaiten` |
 | Go | `CGO_ENABLED=0 go install github.com/Gthamsrim1/kaiten/cmd/kaiten@latest` |
 | From Docker | `docker run --rm -u $(id -u):$(id -g) -v ~/.local/bin:/out ghcr.io/gthamsrim1/kaiten` |
-| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.7.0` |
+| GitHub Actions | `- uses: Gthamsrim1/kaiten@v0.9.0` |
 | Dev containers | `"features": {"ghcr.io/gthamsrim1/kaiten/kaiten:1": {}}` |
 
 Each release publishes to all of these automatically, except Alpine, which needs the package from the release page until it is accepted into aports. Releases are signed with the key in [packaging/kaiten-release.asc](packaging/kaiten-release.asc). [packaging/README.md](packaging/README.md) covers how they are built and how to package kaiten for a distribution.
@@ -97,14 +97,16 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 
 | Area | Commands |
 |---|---|
-| Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit export` |
-| Images | `pull push images rmi tag import save load login logout image prune builder prune` |
+| Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit export attach update diff why debug` |
+| Images | `pull push images rmi tag import save load login logout images df image prune builder prune history` |
 | Projects | `build up down` (from `kaiten.yml` or a Compose file, see below) |
-| System | `volume create/ls/rm/inspect/prune`, `network create/ls/rm/inspect/prune`, `system df/prune/info/check/service/boot`, `doctor`, `self-update`, `version` |
+| System | `volume create/ls/rm/inspect/prune/snapshot/snapshots/restore`, `network create/ls/rm/inspect/prune`, `system df/prune/info/check/service/boot`, `undo`, `doctor`, `self-update`, `version` |
 
-`run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none, container:NAME, NETWORK) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt --device --gpus all --ulimit -l --stop-signal --stop-timeout --pull --log-opt`, and Docker's health check flags `--health-cmd --health-interval --health-timeout --health-start-period --health-retries --no-healthcheck`. `--add-host NAME:host-gateway` resolves to the host.
+`run` supports `-d -i -t --rm --name -e --env-file -v --mount --tmpfs --shm-size -p -P -w -u -h --entrypoint --network (pasta, host, none, container:NAME, NETWORK) --allow-net --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt --device --gpus all --ulimit --sysctl --group-add -l --stop-signal --stop-timeout --pull --log-opt`, and Docker's health check flags `--health-cmd --health-interval --health-timeout --health-start-period --health-retries --no-healthcheck`. `--add-host NAME:host-gateway` resolves to the host.
 
 In a terminal, an attached `run` (no `-d`) and a foreground `up` take two keys: `w` opens a tab showing the images still downloading in the background (`w`, `q` or Esc returns; output in the meantime is held and shown afterwards), and `d` detaches, leaving the container or services running. With `-i` the keys are Ctrl-P `w` and Ctrl-P `d`, so every other key reaches the container. Set `KAITEN_NO_KEYS=1` to turn this off ([ADR 0002](docs/adr/0002-attach-keys.md)).
+
+`kaiten attach CONTAINER` connects to a running container's output, and to its input if it was started with `-i`. With `-it`, Ctrl-P Ctrl-Q detaches. Without a terminal in the container Ctrl-C detaches: it does not stop the container, as it would in Docker. `kaiten update` changes the restart policy, `-m`, `--cpus` and `--pids-limit` of a container without recreating it, and `0` removes a limit.
 
 `-p HOST:CONTAINER` publishes on the host's IPv4 addresses; add `-p [::]:HOST:CONTAINER` for IPv6 (see [Ports and IPv6](docs/kaiten-yml.md#ports-and-ipv6)). `-P` publishes every port the image `EXPOSE`s. With neither, each exposed port is forwarded from `127.0.0.1` on the same port when that port is free, so the container is reachable from this machine but not from the network, much like Docker's bridge address; a port that is already taken is skipped with a note.
 
@@ -115,6 +117,36 @@ In a terminal, an attached `run` (no `-d`) and a foreground `up` take two keys: 
 `kaiten save` writes archives that both `docker load` and OCI tools accept (docker-archive plus an OCI image layout), and `kaiten load` reads `docker save` output or an OCI layout. `kaiten login` stores credentials in Docker's credential helper (`credsStore`, `credHelpers`) when one is configured, and pulls reuse existing `docker login` credentials. Pulls resume interrupted downloads. For `zstd:chunked` layers (as `podman push --compression-format zstd:chunked` writes them) kaiten reads the layer's table of contents and, when at least a quarter of the layer is already stored, downloads only the files it does not have; each file is checked against its digest and the reassembled layer against the image's diff ID, and any mismatch falls back to downloading the whole layer. An image without a linux/amd64 build runs its 386 build (arm64 hosts likewise fall back to arm). Pushes upload layers in parallel, mount layers that already exist in another repository of the registry, and send large layers in chunks. `kaiten push --compression zstd:chunked` writes zstd:chunked layers instead of gzip, so the image starts lazily with kaiten and pulls partially with podman; it needs Docker 23 or newer to pull ([ADR 0003](docs/adr/0003-push-zstd-chunked.md)).
 
 `run`, `create` and `up` start zstd:chunked images without pulling them first. They fetch each layer's table of contents and start the container right away. Files are fetched in ranges as the container reads them, and each chunk is checked against its digest. A detached `kaiten __fill` downloads the rest in the background, checks the layer against the image's diff ID and stores it like a normal pull. `kaiten pull` and the commands that read layer content (`save`, `push`, `build`) finish such an image first, and `rmi` stops its background pull. A service of `up` can't reach a registry on the host's `localhost` from its pod, so an image from one finishes pulling before the service starts; `--network container:NAME` always waits for the whole image. Gzip layers are always pulled before the container starts. See [ADR 0001](docs/adr/0001-lazy-pull.md).
+
+### Disk usage and pruning
+
+`kaiten system df` shows what images, containers, logs, volumes, build cache and unfinished downloads take on disk, and how much of it no container uses. `-v` lists every image, container and volume. `kaiten images df` lists the images only. Images share chunks, so "only here" is the part no other image uses.
+
+`system prune`, `container prune`, `image prune`, `volume prune`, `network prune` and `builder prune` list what they remove and how much it frees, then ask. `-f` removes without asking, which scripts need, and `--dry-run` only shows the list.
+
+### Finding out what went wrong
+
+`kaiten why NAME` says in plain words why a container stopped, or why it is unhealthy: the exit code or signal, whether it ran out of memory, whether you stopped it, hints from its log, and what to try next.
+
+`kaiten debug NAME` opens a shell with tools inside a running container that has none, such as a distroless image. The shell sees the container's processes and network, and its files are in `/target`. The tools come from `alpine`, or from another image with `--image`, and install with `apk add` without touching the container. Changes under `/target` do change the container's files.
+
+### Volume snapshots
+
+`kaiten volume snapshot VOLUME [NAME]` saves the data in a volume, for example before a database migration, and `kaiten volume restore VOLUME@NAME` puts it back (without `@NAME`, the newest). Running containers that use the volume are paused while it is copied, so a database sees at worst what it would see after a power cut. Restoring needs them stopped, and first saves the current data as `VOLUME@before-restore`.
+
+Snapshots are compressed, and data that did not change is stored once, so repeating them is cheap. They are kept until `kaiten volume snapshots rm VOLUME@NAME`: `prune` and `volume rm` leave them alone. They are on the same disk as the volume, so they are not a backup.
+
+### Blocking the network except for some sites
+
+`kaiten run --allow-net github.com IMAGE` is for code you do not trust, such as an AI agent. The container reaches `github.com` on ports 80 and 443 and nothing else: no other site, no local network, nothing on your computer. Repeat the flag for more sites, and use `NAME:PORT` for other ports, such as `db.example.com:5432`.
+
+It takes exact names (no `*.example.com`) and TCP only, and ports cannot be published. Names that lead to your computer or a private network are refused; `kaiten logs -t` shows why a connection failed. An allowed site can still receive anything the container sends it ([ADR 0007](docs/adr/0007-allow-net.md)).
+
+### Undo
+
+Removed containers and volumes are kept for 24 hours. `kaiten undo` brings back everything the last command removed, for example after `kaiten down -v`. `kaiten undo NAME` brings back one container or volume, and `kaiten undo --list` shows what is there. `kaiten undo --empty` deletes it all at once.
+
+These are deleted right away and cannot be brought back: `--rm` containers, containers replaced by `up`, containers whose image is pruned with them, anything removed through the Docker API, build cache, and everything removed while less than 5% of the disk is free. A container also needs the exact image it was made from ([ADR 0005](docs/adr/0005-undo.md)).
 
 ### Starting containers at boot
 
@@ -205,7 +237,7 @@ See [docs/kaiten-yml.md](docs/kaiten-yml.md) for every field.
 
 ### Compose files
 
-`kaiten up`, `down` and `build` also read `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` when there is no `kaiten.yml`, or any file named with `-f` whose name contains `compose`. Images, builds from a Dockerfile, environment, env files, ports, volumes, tmpfs, `depends_on` (with `service_healthy` waiting on the healthcheck and its timings), restart policies, resource limits and profiles are supported. Keys kaiten does not support are ignored with a warning. Services share one network, so each needs its own port; see [Compose files](docs/kaiten-yml.md#compose-files).
+`kaiten up`, `down` and `build` also read `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` when there is no `kaiten.yml`, or any file named with `-f` whose name contains `compose`. Images, builds from a Dockerfile, environment, env files, ports, volumes, tmpfs, `depends_on` (with `service_healthy` waiting on the healthcheck and its timings), restart policies, resource limits, `extra_hosts`, `cap_add`, `privileged`, `shm_size`, `sysctls`, secrets read from files and profiles are supported. Keys kaiten does not support are ignored with a warning. Services share one network, so each needs its own port; see [Compose files](docs/kaiten-yml.md#compose-files).
 
 ### Dockerfiles
 

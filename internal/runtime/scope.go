@@ -62,26 +62,7 @@ func splitScope(c *container.Container, pid int) error {
 			return fmt.Errorf("enable controllers: %w", err)
 		}
 	}
-	payload := filepath.Join(scope, payloadDir)
-	limits := map[string]string{}
-	if c.Config.Memory > 0 {
-		limits["memory.max"] = strconv.FormatInt(c.Config.Memory, 10)
-		if _, err := os.Stat(filepath.Join(payload, "memory.swap.max")); err == nil {
-			limits["memory.swap.max"] = strconv.FormatInt(c.Config.Memory, 10)
-		}
-	}
-	if c.Config.CPUs > 0 {
-		limits["cpu.max"] = fmt.Sprintf("%d 100000", int64(c.Config.CPUs*100000))
-	}
-	if c.Config.PidsLimit > 0 {
-		limits["pids.max"] = strconv.FormatInt(c.Config.PidsLimit, 10)
-	}
-	for file, v := range limits {
-		if err := os.WriteFile(filepath.Join(payload, file), []byte(v), 0); err != nil {
-			return fmt.Errorf("set %s: %w", file, err)
-		}
-	}
-	return nil
+	return setLimits(filepath.Join(scope, payloadDir), limits(c.Config))
 }
 
 const (

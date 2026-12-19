@@ -60,6 +60,7 @@ type HostConfig struct {
 	Memory         int64
 	NanoCpus       int64
 	PidsLimit      int64
+	AllowNet       []string `json:",omitempty"`
 	Init           bool
 }
 

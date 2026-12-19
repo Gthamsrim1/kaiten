@@ -66,6 +66,9 @@ steps:
 | `restart` | `no`, `always`, `unless-stopped`, `on-failure[:N]`. `always` and `unless-stopped` also apply after a reboot once `kaiten system boot --enable` has been run. |
 | `user`, `workdir`, `read_only`, `init` | As for `kaiten run`. |
 | `memory`, `cpus` | Limits, e.g. `512m` and `1.5`. |
+| `cap_add`, `cap_drop`, `privileged`, `shm_size`, `group_add` | As for `kaiten run`. |
+| `sysctls` | Map of kernel options, e.g. `net.core.somaxconn: 1024`. A `net.*` option applies to every service that shares the project's network. |
+| `extra_hosts` | `HOST:IP` entries for `/etc/hosts`. `HOST:host-gateway` resolves to the host; services that share the project's network can then all reach services listening on the host's loopback address. |
 
 ### Readiness timings
 
@@ -119,12 +122,14 @@ Each service then gets its own network namespace and its own pasta for outbound 
 | `depends_on` | A list or a mapping. `condition: service_healthy` waits for the dependency's `healthcheck` test, like `ready`. `service_completed_successfully` is treated as `service_started`. |
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period` and `start_interval` become the service's `ready` check, which `service_healthy` waits for and which keeps running as the health check. |
 | `restart`, `user`, `working_dir`, `read_only`, `init` | As for `kaiten.yml`. |
+| `extra_hosts`, `cap_add`, `cap_drop`, `privileged`, `shm_size`, `group_add`, `sysctls` | As for `kaiten.yml`. `extra_hosts` and `sysctls` also take a mapping. |
+| `secrets` | Secrets with a `file`, mounted read-only at `/run/secrets/NAME` or at `target`. `uid`, `gid` and `mode` are ignored; other kinds of secrets are ignored with a warning. |
 | `mem_limit`, `cpus`, `deploy.resources.limits` | `memory` and `cpus`. |
 | `profiles` | A service with profiles starts only when one of them is in `COMPOSE_PROFILES`. |
 
 Variables use Compose syntax: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR:?error}`, and `$$` for a literal `$`. They come from the shell and from a `.env` file next to the Compose file.
 
-`networks` on a service works as described in [Separate networks](#separate-networks); aliases and network options are ignored. `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `secrets` and `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
+`networks` on a service works as described in [Separate networks](#separate-networks); aliases and network options are ignored. `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
 
 Services run in one pod as described under [Networking](#networking): they reach each other by service name, but two services cannot listen on the same port.
 

@@ -30,6 +30,10 @@ func cmdPull(args []string) {
 }
 
 func cmdImages(args []string) {
+	if len(args) > 0 && args[0] == "df" {
+		cmdImagesDF(args[1:])
+		return
+	}
 	cmd := newCommand("images", "[OPTIONS] [REPOSITORY[:TAG]]")
 	quiet := cmd.bool("q,quiet", "only print image IDs")
 	showAll := cmd.bool("a,all", "also show intermediate build images")
@@ -91,7 +95,7 @@ func cmdImages(args []string) {
 			used = good(fmt.Sprintf("● %d %s", n, plural(n, "container", "containers")))
 		}
 		for _, t := range names {
-			rows = append(rows, []string{t, dimmed(image.ShortID(img.ID)[:8]), progress.Human(img.Size), dimmed(ago(img.Created) + " ago"), used})
+			rows = append(rows, []string{t, dimmed(image.ShortID(img.ID)[:8]), progress.Human(img.Size), dimmed(built(img.Created)), used})
 		}
 	}
 	if *format != "" {
@@ -196,15 +200,10 @@ func reclaim() {
 func cmdImagePrune(args []string) {
 	cmd := newCommand("image prune", "[OPTIONS]")
 	all := cmd.bool("a,all", "remove all images without containers, not just untagged ones")
-	cmd.parse(args)
-	imgs, _ := image.List()
-	for _, img := range imgs {
-		if len(containersUsing(img.ID)) > 0 || (!*all && (len(image.TagsOf(img.ID)) > 0 || img.Intermediate)) {
-			continue
-		}
-		removeImage(img.ID, true)
-	}
-	reclaim()
+	p := newPruning(cmd.pruneFlags())
+	cmd.parsePrune(args)
+	p.addImages(*all)
+	p.run()
 }
 
 func cmdLogin(args []string) {

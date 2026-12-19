@@ -86,6 +86,14 @@ type Service struct {
 	ReadOnly   bool              `yaml:"read_only"`
 	Init       bool              `yaml:"init"`
 	Networks   Networks          `yaml:"networks"`
+	ExtraHosts Hosts             `yaml:"extra_hosts"`
+	CapAdd     []string          `yaml:"cap_add"`
+	CapDrop    []string          `yaml:"cap_drop"`
+	Privileged bool              `yaml:"privileged"`
+	ShmSize    string            `yaml:"shm_size"`
+	GroupAdd   []string          `yaml:"group_add"`
+	Sysctls    map[string]string `yaml:"sysctls"`
+	Secrets    []Secret          `yaml:"-"`
 }
 
 type Check struct {

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Gthamsrim1/kaiten/internal/allownet"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"golang.org/x/sys/unix"
@@ -91,7 +92,7 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 	attached := os.Getenv("KAITEN_ATTACHED") == "1"
 	rootfs, err := mountRootfs(c, full)
 	if err == nil {
-		err = mountDev(rootfs, full)
+		err = mountDev(rootfs, full, c.Config.ShmSize)
 	}
 	if err == nil {
 		err = mountDevices(rootfs, c.Config.Devices)
@@ -168,6 +169,9 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	cmd := exec.Command("/proc/self/exe", runtime.InitCommand, c.ID)
 	cmd.ExtraFiles = []*os.File{goR, execW}
 	flags := syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWUTS | syscall.CLONE_NEWIPC | syscall.CLONE_NEWCGROUP
+	if c.Config.PidOf != "" {
+		flags &^= syscall.CLONE_NEWPID
+	}
 	if c.Config.OwnNetwork() {
 		flags |= syscall.CLONE_NEWNET
 	}
@@ -188,7 +192,12 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	defer streams.close()
 
 	unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC)
-	err = cmd.Start()
+	kills := runtime.OOMKills()
+	if c.Config.PidOf != "" {
+		err = runtime.StartInPIDNamespaceOf(cmd, c.Config.PidOf)
+	} else {
+		err = cmd.Start()
+	}
 	goR.Close()
 	execW.Close()
 	if err != nil {
@@ -203,6 +212,15 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 			cmd.Wait()
 			return 0, err
 		}
+	}
+	if len(c.Config.AllowNet) > 0 {
+		relay, err := allownet.Start(cmd.Process.Pid, c.Config.AllowNet, streams.log.Event)
+		if err != nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+			return 0, err
+		}
+		defer relay.Close()
 	}
 	if err := runtime.AttachNetworks(c, cmd.Process.Pid); err != nil {
 		cmd.Process.Kill()
@@ -238,6 +256,8 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	}()
 
 	code, err := exitCode(cmd.Wait())
+	streams.code = code
+	c.State.OOMKilled = runtime.OOMKills() > kills
 	if err == nil {
 		streams.log.Event("exit " + strconv.Itoa(code))
 	}
@@ -260,6 +280,9 @@ func stoppedByUser(c *container.Container) bool { return container.StoppedByUser
 func shouldRestart(c *container.Container, code int) bool {
 	if stoppedByUser(c) {
 		return false
+	}
+	if now, err := container.Load(c.ID); err == nil {
+		c.Config.Restart = now.Config.Restart
 	}
 	policy, limit, _ := strings.Cut(c.Config.Restart, ":")
 	switch policy {

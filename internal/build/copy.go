@@ -26,6 +26,7 @@ import (
 
 func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, error) {
 	var from, chown string
+	var chmod *uint32
 	var args []string
 	for _, f := range strings.Fields(spec) {
 		switch {
@@ -33,6 +34,13 @@ func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, erro
 			from = strings.TrimPrefix(f, "--from=")
 		case strings.HasPrefix(f, "--chown="):
 			chown = strings.TrimPrefix(f, "--chown=")
+		case strings.HasPrefix(f, "--chmod="):
+			mode, err := strconv.ParseUint(strings.TrimPrefix(f, "--chmod="), 8, 12)
+			if err != nil {
+				return false, fmt.Errorf("%s: want an octal mode such as 755", f)
+			}
+			m := uint32(mode)
+			chmod = &m
 		default:
 			args = append(args, f)
 		}
@@ -73,6 +81,7 @@ func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, erro
 				entries[i].UID, entries[i].GID = uid, gid
 			}
 		}
+		applyMode(entries, chmod)
 		existed, err := st.commitLayer(entries)
 		if err != nil {
 			return false, err
@@ -95,7 +104,16 @@ func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, erro
 			entries[i].UID, entries[i].GID = uid, gid
 		}
 	}
+	applyMode(entries, chmod)
 	return st.commitLayer(entries)
+}
+
+func applyMode(entries []layer.Entry, mode *uint32) {
+	for i := range entries {
+		if mode != nil && entries[i].Kind != layer.Symlink {
+			entries[i].Mode = *mode
+		}
+	}
 }
 
 func (b *Builder) source(from string) (*image.Image, error) {

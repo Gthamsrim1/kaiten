@@ -15,6 +15,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
 func (s *Stack) levels() ([][]string, error) {
@@ -76,7 +77,7 @@ func (s *Stack) handleOrphans(board *progress.Board) {
 		row := board.Add(c.Config.Labels[labelService], "")
 		row.Start("removing orphan")
 		runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
-		if err := runtime.Remove(container.Dir(c.ID)); err != nil {
+		if err := trash.Put(container.Dir(c.ID)); err != nil {
 			row.Finish(progress.Failed, err.Error())
 			continue
 		}

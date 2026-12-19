@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,11 +22,16 @@ var (
 	readonlyPaths = []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
 )
 
-func mountKernelFS(rootfs string, ownNet, privileged bool) error {
+func mountKernelFS(rootfs string, ownNet, privileged bool, sysctls map[string]string) error {
 	proc := filepath.Join(rootfs, "proc")
 	os.MkdirAll(proc, 0o555)
 	if err := unix.Mount("proc", proc, "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
 		return fmt.Errorf("mount /proc: %w", err)
+	}
+	for name, value := range sysctls {
+		if err := os.WriteFile(filepath.Join(proc, "sys", strings.ReplaceAll(name, ".", "/")), []byte(value), 0); err != nil {
+			return fmt.Errorf("sysctl %s=%s: %w", name, value, err)
+		}
 	}
 
 	sys := filepath.Join(rootfs, "sys")

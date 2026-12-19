@@ -30,12 +30,14 @@ var composeKeys = map[string]bool{
 	"healthcheck": true, "restart": true, "user": true, "working_dir": true, "mem_limit": true,
 	"cpus": true, "read_only": true, "init": true, "deploy": true, "profiles": true,
 	"networks": true, "container_name": true, "hostname": true, "expose": true, "labels": true,
-	"stop_grace_period": true,
+	"stop_grace_period": true, "extra_hosts": true, "cap_add": true, "cap_drop": true,
+	"privileged": true, "shm_size": true, "group_add": true, "sysctls": true, "secrets": true,
 }
 
 type composeFile struct {
 	Name     string                     `yaml:"name"`
 	Services map[string]*composeService `yaml:"services"`
+	Secrets  map[string]composeSecret   `yaml:"secrets"`
 }
 
 type composeService struct {
@@ -58,15 +60,23 @@ type composeService struct {
 		StartPeriod   time.Duration `yaml:"start_period"`
 		StartInterval time.Duration `yaml:"start_interval"`
 	} `yaml:"healthcheck"`
-	Restart    string   `yaml:"restart"`
-	User       string   `yaml:"user"`
-	WorkingDir string   `yaml:"working_dir"`
-	MemLimit   string   `yaml:"mem_limit"`
-	Cpus       string   `yaml:"cpus"`
-	ReadOnly   bool     `yaml:"read_only"`
-	Init       bool     `yaml:"init"`
-	Profiles   []string `yaml:"profiles"`
-	Networks   Networks `yaml:"networks"`
+	Restart    string      `yaml:"restart"`
+	User       string      `yaml:"user"`
+	WorkingDir string      `yaml:"working_dir"`
+	MemLimit   string      `yaml:"mem_limit"`
+	Cpus       string      `yaml:"cpus"`
+	ReadOnly   bool        `yaml:"read_only"`
+	Init       bool        `yaml:"init"`
+	Profiles   []string    `yaml:"profiles"`
+	Networks   Networks    `yaml:"networks"`
+	ExtraHosts Hosts       `yaml:"extra_hosts"`
+	CapAdd     []string    `yaml:"cap_add"`
+	CapDrop    []string    `yaml:"cap_drop"`
+	Privileged bool        `yaml:"privileged"`
+	ShmSize    string      `yaml:"shm_size"`
+	GroupAdd   []string    `yaml:"group_add"`
+	Sysctls    kv          `yaml:"sysctls"`
+	Secrets    []secretRef `yaml:"secrets"`
 	Deploy     struct {
 		Resources struct {
 			Limits struct {
@@ -194,6 +204,9 @@ func LoadCompose(path string) (*File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: service %s: %w", path, name, err)
 		}
+		if svc.Secrets, err = f.secrets(name, cs.Secrets, cf.Secrets); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 		f.Services[name] = svc
 	}
 	for name, svc := range f.Services {
@@ -238,6 +251,8 @@ func convertService(f *File, name string, cs *composeService, ready map[string]b
 		Image: cs.Image, Command: cs.Command, Entrypoint: cs.Entrypoint, Env: cs.Environment,
 		EnvFile: Strings(cs.EnvFile), Tmpfs: cs.Tmpfs, User: cs.User, Workdir: cs.WorkingDir,
 		ReadOnly: cs.ReadOnly, Init: cs.Init, Memory: cs.MemLimit, Networks: cs.Networks,
+		ExtraHosts: cs.ExtraHosts, CapAdd: cs.CapAdd, CapDrop: cs.CapDrop, Privileged: cs.Privileged,
+		ShmSize: cs.ShmSize, GroupAdd: cs.GroupAdd, Sysctls: cs.Sysctls,
 	}
 	switch cs.Restart {
 	case "", "no":
@@ -430,7 +445,7 @@ func composeIgnored(doc *yaml.Node) []string {
 	for i := 0; i+1 < len(top.Content); i += 2 {
 		key, val := top.Content[i].Value, top.Content[i+1]
 		switch {
-		case key == "name" || key == "version" || key == "networks" || strings.HasPrefix(key, "x-"):
+		case key == "name" || key == "version" || key == "networks" || key == "secrets" || strings.HasPrefix(key, "x-"):
 		case key == "volumes":
 			for j := 0; j+1 < len(val.Content); j += 2 {
 				if len(val.Content[j+1].Content) > 0 {
