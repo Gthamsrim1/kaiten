@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 )
@@ -22,22 +23,27 @@ func (b *Builder) buildDockerfile(name string, r *project.Recipe) (*image.Image,
 	path := b.path(r.Dockerfile)
 	row := b.board.Add("[internal] load build definition from "+filepath.Base(path), "")
 	row.Start("")
-	stages, err := ParseDockerfile(path, r.Args, "@"+name+"/")
+	target, err := platform.Parse(b.Platform)
+	if err != nil {
+		row.Finish(progress.Failed, err.Error())
+		return nil, err
+	}
+	stages, err := ParseDockerfile(path, r.Args, "@"+name+"/", target)
 	if err != nil {
 		row.Finish(progress.Failed, err.Error())
 		return nil, err
 	}
 	row.Finish(progress.Done, "")
 	last := stages[len(stages)-1]
-	if b.Target != "" {
+	if r.Target != "" {
 		last = nil
 		for _, s := range stages {
-			if s.Name == "@"+name+"/"+b.Target {
+			if s.Name == "@"+name+"/"+r.Target {
 				last = s
 			}
 		}
 		if last == nil {
-			return nil, fmt.Errorf("target stage %q not found in %s", b.Target, filepath.Base(path))
+			return nil, fmt.Errorf("target stage %q not found in %s", r.Target, filepath.Base(path))
 		}
 	}
 	for _, s := range stages {
@@ -58,12 +64,12 @@ type Stage struct {
 
 var argRef = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
 
-func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([]*Stage, error) {
+func ParseDockerfile(path string, buildArgs map[string]string, prefix string, target platform.Platform) ([]*Stage, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	args := platformArgs()
+	args := platformArgs(target)
 	var stages []*Stage
 	var cur *project.Recipe
 	var shell []string
@@ -98,7 +104,7 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			}
 			args[k] = strings.Trim(v, `"`)
 		case "FROM":
-			fields, err := fromFlags(strings.Fields(subst(rest)))
+			fields, want, err := fromFlags(strings.Fields(subst(rest)))
 			if err != nil {
 				return nil, fmt.Errorf("%s:%d: %w", path, n+1, err)
 			}
@@ -106,8 +112,13 @@ func ParseDockerfile(path string, buildArgs map[string]string, prefix string) ([
 			from := fields[0]
 			if key, ok := names[from]; ok {
 				from = key
+				for _, s := range stages {
+					if s.Name == key && want == "" {
+						want = s.Recipe.Platform
+					}
+				}
 			}
-			cur = &project.Recipe{From: from}
+			cur = &project.Recipe{From: from, Platform: want}
 			key := prefix + strconv.Itoa(len(stages))
 			if len(fields) == 3 && strings.EqualFold(fields[1], "AS") {
 				key = prefix + fields[2]

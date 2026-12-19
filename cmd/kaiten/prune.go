@@ -14,6 +14,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
+	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
 type pruneMode struct{ force, dry *bool }
@@ -153,7 +154,7 @@ func (p *pruning) remove() {
 		}
 	}
 	for _, n := range p.networks {
-		if removeNetwork(n) == nil {
+		if runtime.RemoveNetwork(n) == nil {
 			fmt.Println(dimmed("○"), "removed network", n)
 		}
 	}

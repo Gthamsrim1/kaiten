@@ -23,6 +23,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/logfile"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -94,6 +95,9 @@ func (b *Builder) execute(base *image.Image, stcfg image.Config, s project.Step,
 		Image: "build", ImageID: base.ID, Cmd: cmd,
 		Env: stcfg.Env, WorkDir: stcfg.WorkingDir, User: stcfg.User,
 		Hostname: "kaiten-build", Network: b.Network, Init: true,
+	}
+	if err := platform.Runnable(base.Architecture); err != nil {
+		return nil, err
 	}
 	extra, env, cleanup, err := b.runMounts(ctx, s)
 	defer cleanup()

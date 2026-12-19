@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 )
@@ -20,6 +21,8 @@ import (
 var ErrNotFound = errors.New("no such image")
 
 func Objects() (*cas.Store, error) { return cas.Open(home.Path("objects")) }
+
+func NewBudget() (*layer.Budget, error) { return layer.NewBudget(home.Path()) }
 
 func LayerPath(digest string) string {
 	return home.Path("layers", hexOf(digest)+".layer")
@@ -88,7 +91,14 @@ func Exists(id string) bool {
 }
 
 func Remove(id string) error {
-	return os.Remove(home.Path("images", hexOf(id)+".json"))
+	img, _ := load(id)
+	if err := os.Remove(home.Path("images", hexOf(id)+".json")); err != nil {
+		return err
+	}
+	if img != nil && !img.Intermediate {
+		events.Record("image", "delete", img.ID, events.Named(img.ID))
+	}
+	return nil
 }
 
 func Tree(img *Image) (*layer.Node, error) {

@@ -27,6 +27,27 @@ type chunkIndex struct {
 	known            map[string][]store.ChunkRef
 	knownSize, total int64
 	indexSize        int64
+	entries, meta    int64
+}
+
+func (cl *chunkIndex) charge(b *layer.Budget) error {
+	var total int64
+	for _, e := range cl.toc.Entries {
+		size := e.Size
+		if e.Type != "reg" {
+			size = 0
+		}
+		meta := int64(len(e.Name) + len(e.LinkName))
+		for k, v := range e.Xattrs {
+			meta += int64(len(k) + len(v))
+		}
+		if err := b.Add(1, size, meta); err != nil {
+			return err
+		}
+		cl.entries, total, cl.meta = cl.entries+1, total+size, cl.meta+meta
+	}
+	cl.total = total
+	return nil
 }
 
 func (c *Client) chunkedIndex(d Descriptor, st *cas.Store) (*chunkIndex, error) {
@@ -98,12 +119,12 @@ func EnsureLazyWith(name, policy string, rep Reporter) (*image.Image, error) {
 	if img, ok, err := local(name, policy); ok || err != nil {
 		return img, err
 	}
-	img, _, _, err := pullWith(name, rep, true)
+	img, _, _, err := pullWith(name, rep, func(c *Client) { c.lazy = true })
 	return img, err
 }
 
 func PullLazyWith(name string, rep Reporter) (*image.Image, error) {
-	img, _, _, err := pullWith(name, rep, true)
+	img, _, _, err := pullWith(name, rep, func(c *Client) { c.lazy = true })
 	return img, err
 }
 

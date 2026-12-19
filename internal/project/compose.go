@@ -77,7 +77,13 @@ type composeService struct {
 	GroupAdd   []string    `yaml:"group_add"`
 	Sysctls    kv          `yaml:"sysctls"`
 	Secrets    []secretRef `yaml:"secrets"`
-	Deploy     struct {
+	Labels     labels      `yaml:"labels"`
+	Hostname   string      `yaml:"hostname"`
+
+	ContainerName string    `yaml:"container_name"`
+	AllowNet      yaml.Node `yaml:"x-allow-net"`
+
+	Deploy struct {
 		Resources struct {
 			Limits struct {
 				Cpus   string `yaml:"cpus"`
@@ -187,7 +193,9 @@ func LoadCompose(path string) (*File, error) {
 	if f.Name == "" {
 		f.Name = projectSlug(dir)
 	}
-	f.Warnings = composeIgnored(&doc)
+	if f.Warnings, err = composeIgnored(&doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	for _, o := range []string{"compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"} {
 		if _, err := os.Stat(filepath.Join(dir, o)); err == nil {
 			f.Warnings = append(f.Warnings, o+" is not merged; pass the settings you need in "+filepath.Base(path))
@@ -252,7 +260,8 @@ func convertService(f *File, name string, cs *composeService, ready map[string]b
 		EnvFile: Strings(cs.EnvFile), Tmpfs: cs.Tmpfs, User: cs.User, Workdir: cs.WorkingDir,
 		ReadOnly: cs.ReadOnly, Init: cs.Init, Memory: cs.MemLimit, Networks: cs.Networks,
 		ExtraHosts: cs.ExtraHosts, CapAdd: cs.CapAdd, CapDrop: cs.CapDrop, Privileged: cs.Privileged,
-		ShmSize: cs.ShmSize, GroupAdd: cs.GroupAdd, Sysctls: cs.Sysctls,
+		ShmSize: cs.ShmSize, GroupAdd: cs.GroupAdd, Sysctls: cs.Sysctls, Labels: cs.Labels,
+		Hostname: cs.Hostname, ContainerName: cs.ContainerName, AllowNetNode: cs.AllowNet,
 	}
 	switch cs.Restart {
 	case "", "no":
@@ -286,10 +295,7 @@ func convertService(f *File, name string, cs *composeService, ready map[string]b
 		if !filepath.IsAbs(df) {
 			df = filepath.Join(ctx, df)
 		}
-		if b.Target != "" {
-			f.Warnings = append(f.Warnings, "service "+name+": build.target is not supported; building the last stage")
-		}
-		f.Images[name] = &Recipe{Dockerfile: df, Context: ctx, Args: b.Args, Tag: cs.Image}
+		f.Images[name] = &Recipe{Dockerfile: df, Context: ctx, Target: b.Target, Args: b.Args, Tag: cs.Image}
 		svc.Image = name
 	} else if svc.Image == "" {
 		return nil, fmt.Errorf("image or build is required")
@@ -436,10 +442,10 @@ func healthTest(n *yaml.Node) (string, error) {
 	return "", fmt.Errorf("test: %q is not supported", test[0])
 }
 
-func composeIgnored(doc *yaml.Node) []string {
+func composeIgnored(doc *yaml.Node) ([]string, error) {
 	var out []string
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	top := doc.Content[0]
 	for i := 0; i+1 < len(top.Content); i += 2 {
@@ -455,6 +461,9 @@ func composeIgnored(doc *yaml.Node) []string {
 		case key == "services":
 			for j := 0; j+1 < len(val.Content); j += 2 {
 				name, svc := val.Content[j].Value, val.Content[j+1]
+				if err := checkAllowNetKey(name, svc); err != nil {
+					return nil, err
+				}
 				for k := 0; k+1 < len(svc.Content); k += 2 {
 					sk := svc.Content[k].Value
 					if !composeKeys[sk] && !strings.HasPrefix(sk, "x-") {
@@ -466,7 +475,7 @@ func composeIgnored(doc *yaml.Node) []string {
 			out = append(out, key+" is not supported and is ignored")
 		}
 	}
-	return out
+	return out, nil
 }
 
 var composeVar = regexp.MustCompile(`\$(\$|\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)`)

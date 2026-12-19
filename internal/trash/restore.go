@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -40,6 +41,11 @@ func Restore(it Item) error {
 		}
 		if err := os.Rename(it.Dir, to); err != nil {
 			return err
+		}
+		if it.Kind == "container" {
+			it.Container.Event("restore")
+		} else {
+			events.Record("volume", "restore", it.Name, events.Named(it.Name))
 		}
 		batch := filepath.Dir(filepath.Dir(it.Dir))
 		left, _ := filepath.Glob(filepath.Join(batch, "*", "*"))

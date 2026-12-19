@@ -12,40 +12,34 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 )
 
-var nativePlatform = "linux/" + goruntime.GOARCH
-
-func platformArgs() map[string]string {
+func platformArgs(target platform.Platform) map[string]string {
+	native := platform.Platform{Arch: goruntime.GOARCH}
 	return map[string]string{
-		"BUILDPLATFORM": nativePlatform, "TARGETPLATFORM": nativePlatform, "BUILDOS": "linux", "TARGETOS": "linux",
-		"BUILDARCH": goruntime.GOARCH, "TARGETARCH": goruntime.GOARCH,
+		"BUILDPLATFORM": native.String(), "BUILDOS": "linux", "BUILDARCH": native.Arch, "BUILDVARIANT": "",
+		"TARGETPLATFORM": target.String(), "TARGETOS": "linux", "TARGETARCH": target.Arch, "TARGETVARIANT": target.Variant,
 	}
 }
 
-func CheckPlatform(p string) error {
-	if p == "" || p == nativePlatform || p == "linux" {
-		return nil
-	}
-	return fmt.Errorf("platform %s is not supported: kaiten builds only for this machine (%s)", p, nativePlatform)
-}
-
-func fromFlags(fields []string) ([]string, error) {
+func fromFlags(fields []string) (rest []string, want string, err error) {
 	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
 		name, value, _ := strings.Cut(strings.TrimPrefix(fields[0], "--"), "=")
 		if name != "platform" {
-			return nil, fmt.Errorf("FROM --%s is not supported", name)
+			return nil, "", fmt.Errorf("FROM --%s is not supported", name)
 		}
-		if err := CheckPlatform(value); err != nil {
-			return nil, err
+		p, err := platform.Parse(value)
+		if err != nil {
+			return nil, "", err
 		}
-		fields = fields[1:]
+		want, fields = p.String(), fields[1:]
 	}
 	if len(fields) == 0 {
-		return nil, fmt.Errorf("FROM needs an image")
+		return nil, "", fmt.Errorf("FROM needs an image")
 	}
-	return fields, nil
+	return fields, want, nil
 }
 
 func withShell(shell []string, s string) []string {

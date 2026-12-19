@@ -12,12 +12,11 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/nameserver"
 )
 
-const DNSForward = "169.254.1.1"
-
 func StartPasta(pid int, ports []container.Port, fromHost, hostLoopback bool, pidFile string) error {
-	args := []string{"--config-net", "--quiet", "--dns-forward", DNSForward, "-T", "none", "-U", "none"}
+	args := []string{"--config-net", "--quiet", "--dns-forward", nameserver.Forward, "-T", "none", "-U", "none"}
 	if !hostLoopback {
 		args = append(args, "--no-map-gw")
 	}

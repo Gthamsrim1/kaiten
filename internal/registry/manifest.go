@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 )
 
 const (
@@ -55,7 +56,7 @@ func (c *Client) Resolve() (*Manifest, string, error) {
 		return m, digest, err
 	}
 
-	if d, ok := pickPlatform(m.Manifests, compatiblePlatforms(goruntime.GOARCH, armVariant())); ok {
+	if d, ok := pickPlatform(m.Manifests, c.wanted()); ok {
 		return c.manifest(d.Digest)
 	}
 	var offered []string
@@ -64,7 +65,25 @@ func (c *Client) Resolve() (*Manifest, string, error) {
 			offered = append(offered, strings.TrimSuffix(p.OS+"/"+p.Architecture+"/"+p.Variant, "/"))
 		}
 	}
-	return nil, "", fmt.Errorf("%s has no image for linux/%s (it offers %s)", c.ref, goruntime.GOARCH, strings.Join(offered, ", "))
+	return nil, "", fmt.Errorf("%s has no image for %s (it offers %s)", c.ref, c.target(), strings.Join(offered, ", "))
+}
+
+func (c *Client) target() platform.Platform {
+	if c.platform != nil {
+		return *c.platform
+	}
+	return platform.Platform{Arch: goruntime.GOARCH}
+}
+
+func (c *Client) wanted() []Platform {
+	switch p := c.target(); {
+	case c.platform == nil:
+		return compatiblePlatforms(p.Arch, armVariant())
+	case p.Arch == "arm":
+		return compatiblePlatforms(p.Arch, p.Variant)
+	default:
+		return []Platform{{Architecture: p.Arch, Variant: p.Variant}}
+	}
 }
 
 func compatiblePlatforms(arch, variant string) []Platform {

@@ -21,6 +21,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/logfile"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -46,11 +47,11 @@ func cmdBuild(args []string) {
 	buildArgs := cmd.list("build-arg", "set a Dockerfile ARG (KEY=VALUE)")
 	quiet := cmd.bool("q,quiet", "suppress the build output and print the image ID")
 	target := cmd.string("target", "", "build this stage of the Dockerfile")
-	platform := cmd.string("platform", "", "target platform (only this machine's is supported)")
+	wanted := cmd.string("platform", "", "build for another platform, such as linux/arm64; RUN then needs QEMU")
 	secrets := cmd.list("secret", "expose a secret to RUN --mount=type=secret: id=ID,src=FILE (or env=VAR)")
 	ssh := cmd.list("ssh", "forward an SSH agent to RUN --mount=type=ssh: default or ID=SOCKET")
 	rest := cmd.parse(args)
-	if err := build.CheckPlatform(*platform); err != nil {
+	if _, err := platform.Parse(*wanted); err != nil {
 		fatal(err)
 	}
 	opts, cleanup, err := buildInputs(*secrets, *ssh)
@@ -59,7 +60,6 @@ func cmdBuild(args []string) {
 		cleanup()
 		fatal(err)
 	}
-	opts.Target = *target
 	var out io.Writer = os.Stderr
 	if *quiet {
 		out = io.Discard
@@ -74,13 +74,13 @@ func cmdBuild(args []string) {
 		if df == "" {
 			df = filepath.Join(ctx, "Dockerfile")
 		}
-		r := &project.Recipe{Dockerfile: df, Context: ctx, Args: map[string]string{}}
+		r := &project.Recipe{Dockerfile: df, Context: ctx, Target: *target, Args: map[string]string{}}
 		for _, a := range *buildArgs {
 			k, v, _ := strings.Cut(a, "=")
 			r.Args[k] = v
 		}
 		b := (&stack.Stack{File: &project.File{Dir: ".", Images: map[string]*project.Recipe{"image": r}}, Out: out}).Builder(*noCache)
-		b.Target, b.Secrets, b.SSH = opts.Target, opts.Secrets, opts.SSH
+		b.Platform, b.Secrets, b.SSH = *wanted, opts.Secrets, opts.SSH
 		b.Tag = func(string) string { return *tag }
 		if *tag == "" {
 			b.Tag = nil
@@ -106,7 +106,7 @@ func cmdBuild(args []string) {
 	}
 	s.Out = out
 	b := s.Builder(*noCache)
-	b.Secrets, b.SSH = opts.Secrets, opts.SSH
+	b.Platform, b.Secrets, b.SSH = *wanted, opts.Secrets, opts.SSH
 	for _, n := range names {
 		img, err := b.Build(n)
 		if err != nil {

@@ -18,7 +18,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
-var version = "0.9.0"
+var version = "0.9.1"
 
 var commands = map[string]func([]string){
 	"run": cmdRun, "create": cmdCreate, "start": cmdStart, "stop": cmdStop,
@@ -33,6 +33,7 @@ var commands = map[string]func([]string){
 	"why": cmdWhy, "debug": cmdDebug, "attach": cmdAttach, "update": cmdUpdate, "history": cmdHistory, "diff": cmdDiff,
 	"doctor": cmdDoctor, "undo": cmdUndo, "self-update": cmdSelfUpdate, "generate": cmdGenerate, "builder": cmdBuilder,
 	"vfs":     cmdVFS,
+	"events":  cmdEvents,
 	"version": cmdVersion,
 	"image": func(args []string) {
 		sub := map[string]func([]string){"ls": cmdImages, "df": cmdImagesDF, "pull": cmdPull, "rm": cmdRmi,
@@ -132,7 +133,7 @@ func usage() {
                history                 builder prune
   projects     build  up  down                         (kaiten.yml or a Dockerfile)
   system       volume  network  system df|prune|info|check|boot|service  login  logout  vfs  version
-               undo  doctor  self-update  generate systemd
+               undo  events  doctor  self-update  generate systemd
 
   kaiten COMMAND --help shows the options of a command.
 `)

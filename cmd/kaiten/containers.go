@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/network"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
@@ -152,6 +153,11 @@ func cmdRename(args []string) {
 	}
 	if err := container.Rename(c.ID, names[1]); err != nil {
 		fatal(err)
+	}
+	if network.Joined(c) {
+		for _, n := range c.Config.Networks {
+			network.SyncHosts(n.Network)
+		}
 	}
 }
 

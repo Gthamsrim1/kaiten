@@ -58,7 +58,9 @@ func (s *Stack) networkHosts(service string) []string {
 				continue
 			}
 			if ip, err := s.address(n, other); err == nil {
-				out = append(out, other+":"+ip)
+				for _, name := range s.names(other) {
+					out = append(out, name+":"+ip)
+				}
 			}
 			break
 		}

@@ -14,7 +14,9 @@ import (
 	"syscall"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/network"
 )
 
 type Stdio struct {
@@ -60,6 +62,9 @@ func StartWith(c *container.Container, stdio *Stdio) (int, error) {
 	if c.Config.PidOf != "" {
 		ready, err = startWithNetworkOf(cmd, c, c.Config.PidOf)
 	} else if c.Config.Pod != "" {
+		if err := adoptNetworkPod(c); err != nil {
+			return 0, err
+		}
 		if err := ensurePod(c.Config.Pod); err != nil {
 			return 0, fmt.Errorf("pod %s: %w", c.Config.Pod, err)
 		}
@@ -121,8 +126,20 @@ func HelperOut(out *os.File, command string, args ...string) error {
 }
 
 func ensurePod(name string) error {
-	if _, err := LoadPod(name); err == nil {
+	unlock, err := home.Lock("pod-" + name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if p, err := LoadPod(name); err == nil {
+		if name == network.Pod && pastaPid(name) == 0 {
+			return StartPasta(p.Pid, nil, true, false, pastaPidPath(name))
+		}
 		return nil
+	}
+	if name == network.Pod {
+		_, err := CreatePod(name, nil, "pasta", false)
+		return err
 	}
 	list, _ := container.List()
 	var ports []container.Port
@@ -134,11 +151,11 @@ func ensurePod(name string) error {
 			ports = append(ports, o.Config.Ports...)
 		}
 	}
-	network := ""
+	net := ""
 	if _, err := exec.LookPath("pasta"); err == nil && shared {
-		network = "pasta"
+		net = "pasta"
 	}
-	_, err := CreatePod(name, ports, network, gateway)
+	_, err = CreatePod(name, ports, net, gateway)
 	return err
 }
 

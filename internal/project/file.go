@@ -31,6 +31,7 @@ type Recipe struct {
 	From       string             `yaml:"from"`
 	Dockerfile string             `yaml:"dockerfile"`
 	Context    string             `yaml:"context"`
+	Target     string             `yaml:"target"`
 	Tag        string             `yaml:"tag"`
 	Args       map[string]string  `yaml:"args"`
 	Env        map[string]string  `yaml:"env"`
@@ -44,6 +45,7 @@ type Recipe struct {
 	StopSignal string             `yaml:"stop_signal"`
 	Volumes    []string           `yaml:"volumes"`
 	Health     *image.Healthcheck `yaml:"-"`
+	Platform   string             `yaml:"-"`
 }
 
 type Step struct {
@@ -94,6 +96,12 @@ type Service struct {
 	GroupAdd   []string          `yaml:"group_add"`
 	Sysctls    map[string]string `yaml:"sysctls"`
 	Secrets    []Secret          `yaml:"-"`
+	Labels     map[string]string `yaml:"labels"`
+	Hostname   string            `yaml:"hostname"`
+
+	ContainerName string    `yaml:"container_name"`
+	AllowNetNode  yaml.Node `yaml:"allow_net"`
+	AllowNet      []string  `yaml:"-"`
 }
 
 type Check struct {
@@ -168,6 +176,12 @@ func (f *File) validate() error {
 		if s.Image == "" {
 			return fmt.Errorf("service %s: image is required", name)
 		}
+		if s.ContainerName != "" && !networkName.MatchString(s.ContainerName) {
+			return fmt.Errorf("service %s: invalid container_name %q", name, s.ContainerName)
+		}
+		if err := s.parseAllowNet(); err != nil {
+			return fmt.Errorf("service %s: %w", name, err)
+		}
 		if s.Ready.Cmd == "" && s.Ready != (Check{}) {
 			return fmt.Errorf("service %s: ready: cmd is required", name)
 		}
@@ -191,6 +205,9 @@ func (f *File) validate() error {
 	for name, r := range f.Images {
 		if (r.From == "") == (r.Dockerfile == "") {
 			return fmt.Errorf("image %s: set exactly one of from or dockerfile", name)
+		}
+		if r.Target != "" && r.Dockerfile == "" {
+			return fmt.Errorf("image %s: target needs dockerfile", name)
 		}
 	}
 	_, err := f.Order()

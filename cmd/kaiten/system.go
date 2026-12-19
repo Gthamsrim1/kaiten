@@ -86,7 +86,12 @@ func cmdImport(args []string) {
 		if err != nil {
 			fatal(err)
 		}
-		if entries, err = layer.FromTar(r, st); err != nil {
+		budget, err := image.NewBudget()
+		if err != nil {
+			fatal(err)
+		}
+		if entries, err = layer.FromTar(r, st, budget); err != nil {
+			st.Discard()
 			fatal(err)
 		}
 	}

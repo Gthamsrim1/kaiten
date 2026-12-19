@@ -75,3 +75,23 @@ func TestStorePathsIgnoreTraversal(t *testing.T) {
 		t.Error("valid digest rejected")
 	}
 }
+
+func TestLoadStopsAtTheImageLimits(t *testing.T) {
+	setup(t)
+	t.Setenv("KAITEN_MAX_IMAGE_GB", "1")
+	var plain bytes.Buffer
+	tw := tar.NewWriter(&plain)
+	tw.WriteHeader(&tar.Header{Name: "big", Mode: 0o644, Size: 2e9, Typeflag: tar.TypeReg})
+	cfg, _ := json.Marshal(map[string]any{"rootfs": map[string]any{"diff_ids": []string{"sha256:" + strings.Repeat("ab", 32)}}})
+	manifest, _ := json.Marshal([]map[string]any{{"Config": "config.json", "Layers": []string{"layer.tar"}}})
+	var archive bytes.Buffer
+	aw := tar.NewWriter(&archive)
+	for name, data := range map[string][]byte{"config.json": cfg, "manifest.json": manifest, "layer.tar": plain.Bytes()} {
+		aw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg})
+		aw.Write(data)
+	}
+	aw.Close()
+	if _, err := LoadArchive(tempFile(t, archive.Bytes())); err == nil || !strings.Contains(err.Error(), "KAITEN_MAX_IMAGE_GB") {
+		t.Errorf("loaded a layer above the limit: %v", err)
+	}
+}

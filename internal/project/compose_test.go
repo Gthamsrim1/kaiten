@@ -248,3 +248,38 @@ func TestComposeNetworks(t *testing.T) {
 		t.Errorf("bad network name: %v", err)
 	}
 }
+
+func TestComposeIdentityTargetAndAllowNet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compose.yaml")
+	write := func(svc string) (*File, error) {
+		os.WriteFile(path, []byte("services:\n  web:\n    build: {context: ., target: dev}\n"+svc), 0o644)
+		return Load(path)
+	}
+	f, err := write("    container_name: my-web\n    hostname: box\n    labels: [a=1, b]\n    x-allow-net: [GitHub.com, \"db.example.com:5432\"]\n  db: {image: x, labels: {n: 5}}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := f.Services["web"]
+	if len(f.Warnings) > 0 || f.Images["web"].Target != "dev" || web.ContainerName != "my-web" || web.Hostname != "box" {
+		t.Errorf("%v %+v %+v", f.Warnings, f.Images["web"], web)
+	}
+	if b, ok := web.Labels["b"]; web.Labels["a"] != "1" || !ok || b != "" || f.Services["db"].Labels["n"] != "5" {
+		t.Errorf("labels %v %v", web.Labels, f.Services["db"].Labels)
+	}
+	if strings.Join(web.AllowNet, " ") != "github.com:80 github.com:443 db.example.com:5432" || strings.Join(f.Networks(), " ") != "default" {
+		t.Errorf("allow-net %v, networks %v", web.AllowNet, f.Networks())
+	}
+	for svc, want := range map[string]string{
+		"    x-allow-net: []\n":                               "empty",
+		"    x-allow-net:\n":                                  "empty",
+		"    x-allow-net: [\"*.example.com\"]\n":              "exact name",
+		"    allow_net: [github.com]\n":                       "x-allow-net",
+		"    x-allow_net: [github.com]\n":                     "x-allow-net",
+		"    x-allow-net: [github.com]\n    ports: [80:80]\n": "cannot be combined",
+		"    container_name: a/b\n":                           "container_name",
+	} {
+		if _, err := write(svc); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", svc, err)
+		}
+	}
+}

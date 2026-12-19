@@ -10,6 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/events"
+	"github.com/Gthamsrim1/kaiten/internal/home"
 )
 
 func Mounted(dir string) error {
@@ -37,10 +41,28 @@ func RemoveTree(dir string) error {
 }
 
 func Remove(dir string) error {
-	if err := RemoveTree(dir); err == nil {
-		return nil
+	record := Removal(dir)
+	err := RemoveTree(dir)
+	if err != nil {
+		err = InNamespace("rm", dir)
 	}
-	return InNamespace("rm", dir)
+	if err == nil {
+		record()
+	}
+	return err
+}
+
+func Removal(dir string) (record func()) {
+	name := filepath.Base(dir)
+	switch filepath.Dir(filepath.Clean(dir)) {
+	case home.Path("containers"):
+		if c, err := container.Load(name); err == nil {
+			return func() { c.Event("destroy") }
+		}
+	case home.Path("volumes"):
+		return func() { events.Record("volume", "destroy", name, events.Named(name)) }
+	}
+	return func() {}
 }
 
 func NSMain(args []string) error {

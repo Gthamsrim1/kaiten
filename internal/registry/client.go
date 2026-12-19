@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 )
 
 type Client struct {
@@ -29,6 +30,7 @@ type Client struct {
 
 	extraScopes []string
 	lazy        bool
+	platform    *platform.Platform
 }
 
 func New(ref image.Ref, push bool) *Client {

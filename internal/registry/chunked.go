@@ -45,14 +45,14 @@ func isChunked(d Descriptor) bool {
 	return d.Annotations[annTOCPosition] != "" && d.Annotations[annSplitPosition] != ""
 }
 
-func (c *Client) fetchChunked(d Descriptor, diffID string, cl *chunkIndex, st *cas.Store, row *progress.Layer) (int64, error) {
+func (c *Client) fetchChunked(d Descriptor, diffID string, cl *chunkIndex, st *cas.Store, budget *layer.Budget, row *progress.Layer) (int64, error) {
 	var missing []chunkedFile
 	for _, f := range cl.files {
 		if _, ok := cl.known[f.name]; !ok {
 			missing = append(missing, f)
 		}
 	}
-	fetched, err := c.fetchFiles(d, missing, st, row)
+	fetched, err := c.fetchFiles(d, missing, st, budget, row)
 	if err != nil {
 		return 0, err
 	}
@@ -146,7 +146,7 @@ func (c *Client) blobRangeContext(ctx context.Context, digest string, start, end
 	return resp.Body, nil
 }
 
-func (c *Client) fetchFiles(d Descriptor, files []chunkedFile, st *cas.Store, row *progress.Layer) (map[string][]store.ChunkRef, error) {
+func (c *Client) fetchFiles(d Descriptor, files []chunkedFile, st *cas.Store, budget *layer.Budget, row *progress.Layer) (map[string][]store.ChunkRef, error) {
 	sort.Slice(files, func(i, j int) bool { return files[i].start < files[j].start })
 	var spans [][]chunkedFile
 	var start, end int64
@@ -170,7 +170,7 @@ func (c *Client) fetchFiles(d Descriptor, files []chunkedFile, st *cas.Store, ro
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			refs, n, err := c.fetchSpan(d, span, st)
+			refs, n, err := c.fetchSpan(d, span, st, budget)
 			mu.Lock()
 			defer mu.Unlock()
 			total += n

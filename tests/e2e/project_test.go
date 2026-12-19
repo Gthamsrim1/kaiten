@@ -415,3 +415,27 @@ services:
 		t.Error("app started although db was unhealthy")
 	}
 }
+
+func TestComposeTargetAndIdentity(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM "+image+" AS dev\nRUN echo dev > /stage\nFROM "+image+"\nRUN echo prod > /stage\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("name: e2eid\nservices:\n  web:\n    build: {context: ., target: dev}\n"+
+		"    container_name: e2e-custom\n    hostname: box\n    labels: {team: a}\n    init: true\n    command: [sleep, '600']\n"), 0o644)
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 {
+		t.Fatalf("up: %s %s", r.out, r.err)
+	}
+	defer inDir(t, dir, "down")
+	if out := ok(t, "exec", "e2e-custom", "sh", "-c", "cat /stage; hostname"); strings.Join(strings.Fields(out), " ") != "dev box" {
+		t.Errorf("stage and hostname: %q", out)
+	}
+	if out := ok(t, "ps", "--filter", "label=team=a", "--format", "{{.Names}}"); strings.TrimSpace(out) != "e2e-custom" {
+		t.Errorf("label filter: %q", out)
+	}
+	if r := inDir(t, dir, "down"); r.code != 0 {
+		t.Errorf("down: %s", r.err)
+	}
+	if r := k(t, "", "inspect", "e2e-custom"); r.code == 0 {
+		t.Error("down left the named container")
+	}
+}

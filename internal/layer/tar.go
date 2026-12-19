@@ -46,8 +46,9 @@ func Decompress(r *bufio.Reader) (io.ReadCloser, error) {
 	return io.NopCloser(r), nil
 }
 
-func FromTar(r io.Reader, st *cas.Store) ([]Entry, error) {
+func FromTar(r io.Reader, st *cas.Store, b *Budget) ([]Entry, error) {
 	tr := tar.NewReader(r)
+	content := b.Reader(tr)
 	var entries []Entry
 
 	for {
@@ -64,8 +65,15 @@ func FromTar(r io.Reader, st *cas.Store) ([]Entry, error) {
 			continue
 		}
 
+		size := int64(0)
 		if e.Kind == Reg {
-			if e.Chunks, e.Size, err = storeChunks(tr, st); err != nil {
+			size = hdr.Size
+		}
+		if err := b.addEntry(&e, size); err != nil {
+			return nil, err
+		}
+		if e.Kind == Reg {
+			if e.Chunks, e.Size, err = storeChunks(content, st); err != nil {
 				return nil, fmt.Errorf("%s: %w", hdr.Name, err)
 			}
 		}

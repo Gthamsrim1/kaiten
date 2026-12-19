@@ -62,6 +62,11 @@ func (s *Store) stage(h [32]byte, data []byte) error {
 	return nil
 }
 
+func (s *Store) Discard() {
+	s.wg.Wait()
+	s.publish(errors.New("discarded"))
+}
+
 func (s *Store) publish(failed error) error {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()

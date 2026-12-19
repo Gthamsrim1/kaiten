@@ -69,12 +69,16 @@ func monitorHealth(c container.Container, exited <-chan struct{}) {
 			return
 		case <-time.After(interval):
 		}
+		before := h.Status
 		h.Record(probe(&c, cmd, timeout), retries, time.Since(start) < hc.StartPeriod)
 		select {
 		case <-exited:
 			return
 		default:
 			container.SaveHealth(c.ID, h)
+			if h.Status != before {
+				c.Event("health_status: " + string(h.Status))
+			}
 		}
 	}
 }

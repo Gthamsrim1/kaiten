@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 )
 
@@ -51,6 +53,17 @@ func EnsureWith(name, policy string, rep Reporter) (*image.Image, error) {
 		return img, err
 	}
 	img, _, _, err := PullWith(name, rep)
+	return img, err
+}
+
+func EnsurePlatform(name, policy string, p platform.Platform, rep Reporter) (*image.Image, error) {
+	if policy != "always" {
+		img, err := image.GetPlatform(name, p)
+		if err == nil || !errors.Is(err, image.ErrNotFound) || policy == "never" {
+			return img, err
+		}
+	}
+	img, _, _, err := pullWith(name, rep, func(c *Client) { c.platform = &p })
 	return img, err
 }
 
@@ -90,7 +103,7 @@ func pull(name string, out io.Writer, lazy bool) (*image.Image, error) {
 	before := cas.Counters()
 	start := time.Now()
 	v := progress.NewPullView(out, "pull "+ref.Name())
-	img, digest, fresh, err := pullWith(name, v, lazy)
+	img, digest, fresh, err := pullWith(name, v, func(c *Client) { c.lazy = lazy })
 	if err != nil {
 		v.Done(false, "could not pull "+ref.Name()+": "+err.Error())
 		v.Stop()
@@ -126,10 +139,10 @@ func shortDigest(d string) string {
 }
 
 func PullWith(name string, rep Reporter) (img *image.Image, digest string, fresh bool, err error) {
-	return pullWith(name, rep, false)
+	return pullWith(name, rep, func(*Client) {})
 }
 
-func pullWith(name string, rep Reporter, lazy bool) (img *image.Image, digest string, fresh bool, err error) {
+func pullWith(name string, rep Reporter, set func(*Client)) (img *image.Image, digest string, fresh bool, err error) {
 	unlock, err := home.RLock("store")
 	if err != nil {
 		return nil, "", false, err
@@ -144,7 +157,7 @@ func pullWith(name string, rep Reporter, lazy bool) (img *image.Image, digest st
 			return nil, "", false, perr
 		}
 		for _, c := range clients(ref) {
-			c.lazy = lazy
+			set(c)
 			if img, digest, fresh, err = c.pull(ref, rep); err == nil {
 				return img, digest, fresh, nil
 			}
@@ -175,15 +188,23 @@ func (c *Client) pull(ref image.Ref, rep Reporter) (*image.Image, string, bool, 
 		}
 		fresh = true
 	}
+	if c.platform != nil && img.Architecture != c.platform.Arch {
+		return nil, "", false, fmt.Errorf("%s has no image for %s (it is for linux/%s)", ref.Name(), c.platform, img.Architecture)
+	}
 	img.RepoDigests = appendUnique(img.RepoDigests, ref.Repository()+"@"+digest)
 	if err := image.Save(img); err != nil {
 		return nil, "", false, err
 	}
-	if ref.Tag != "" {
+	if c.platform != nil {
+		if err := image.RememberPlatform(ref.Name(), *c.platform, img.ID); err != nil {
+			return nil, "", false, err
+		}
+	} else if ref.Tag != "" {
 		if err := image.Tag(ref.Name(), img.ID); err != nil {
 			return nil, "", false, err
 		}
 	}
+	events.Record("image", "pull", img.ID, events.Named(ref.Name()))
 	return img, digest, fresh, nil
 }
 
@@ -207,6 +228,10 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 		return nil, err
 	}
 
+	budget, err := image.NewBudget()
+	if err != nil {
+		return nil, err
+	}
 	rows := make([]*progress.Layer, len(m.Layers))
 	for i, d := range m.Layers {
 		rows[i] = rep.Layer(image.ShortID(d.Digest), d.Size)
@@ -232,7 +257,7 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			n, err := c.fetchLayer(d, diffID, st, row)
+			n, err := c.fetchLayer(d, diffID, st, budget, row)
 			mu.Lock()
 			defer mu.Unlock()
 			size += n
@@ -243,6 +268,7 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 	}
 	wg.Wait()
 	if len(errs) > 0 {
+		st.Discard()
 		return nil, errs[0]
 	}
 	if err := st.Sync(); err != nil {
@@ -276,31 +302,35 @@ func (c *counter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *progress.Layer) (int64, error) {
+func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, budget *layer.Budget, row *progress.Layer) (int64, error) {
 	if c.lazy && image.IsPartial(d.Digest) {
-		entries, err := layer.Load(image.PartialPath(d.Digest))
-		row.Exists()
-		return layer.Size(entries), err
+		return existing(image.PartialPath(d.Digest), budget, row)
 	}
 	if image.HasLayer(d.Digest) {
-		entries, err := layer.Load(image.LayerPath(d.Digest))
-		row.Exists()
-		return layer.Size(entries), err
+		return existing(image.LayerPath(d.Digest), budget, row)
 	}
 	var cl *chunkIndex
 	if isChunked(d) && diffID != "" {
-		if cl, _ = c.chunkedIndex(d, st); cl != nil && c.lazy {
+		if cl, _ = c.chunkedIndex(d, st); cl != nil {
+			if err := cl.charge(budget); err != nil {
+				return 0, err
+			}
+		}
+		if cl != nil && c.lazy {
 			if n, err := c.savePartial(d, diffID, cl, row); err == nil {
 				return n, nil
 			}
 		}
 		if cl != nil && cl.worthRanges() {
-			if n, err := c.fetchChunked(d, diffID, cl, st, row); err == nil {
+			if n, err := c.fetchChunked(d, diffID, cl, st, budget, row); err == nil {
 				return n, nil
 			}
 		}
 	}
 
+	if cl != nil {
+		budget.Refund(cl.entries, cl.total, cl.meta)
+	}
 	body, err := c.Blob(d.Digest)
 	if err != nil {
 		return 0, err
@@ -315,7 +345,7 @@ func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *pro
 	}
 	defer r.Close()
 	ahead := layer.ReadAhead(r)
-	entries, err := layer.FromTar(ahead, st)
+	entries, err := layer.FromTar(ahead, st, budget)
 	ahead.Close()
 	if err != nil {
 		return 0, err
@@ -333,6 +363,15 @@ func (c *Client) fetchLayer(d Descriptor, diffID string, st *cas.Store, row *pro
 	}
 	row.Done()
 	return layer.Size(entries), layer.Save(image.LayerPath(d.Digest), entries)
+}
+
+func existing(path string, budget *layer.Budget, row *progress.Layer) (int64, error) {
+	entries, err := layer.Load(path)
+	row.Exists()
+	if err == nil {
+		err = budget.AddEntries(entries)
+	}
+	return layer.Size(entries), err
 }
 
 func (c *Client) readBlob(d Descriptor) ([]byte, error) {

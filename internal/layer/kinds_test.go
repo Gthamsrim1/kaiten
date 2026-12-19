@@ -49,7 +49,7 @@ func allKinds(t *testing.T) []byte {
 
 func TestFromTarKinds(t *testing.T) {
 	st, _ := cas.Open(t.TempDir())
-	entries, err := FromTar(bytes.NewReader(allKinds(t)), st)
+	entries, err := FromTar(bytes.NewReader(allKinds(t)), st, testBudget())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,14 +89,14 @@ func TestFromTarKinds(t *testing.T) {
 
 func TestWriteTarRoundTrip(t *testing.T) {
 	st, _ := cas.Open(t.TempDir())
-	entries, _ := FromTar(bytes.NewReader(allKinds(t)), st)
+	entries, _ := FromTar(bytes.NewReader(allKinds(t)), st, testBudget())
 	entries = append(entries, Entry{Path: "etc/gone", Kind: Whiteout}, Entry{Path: "var/cache", Kind: Opaque})
 
 	var buf bytes.Buffer
 	if err := WriteTar(tar.NewWriter(&buf), entries, st); err != nil {
 		t.Fatal(err)
 	}
-	again, err := FromTar(&buf, st)
+	again, err := FromTar(&buf, st, testBudget())
 	if err != nil {
 		t.Fatal(err)
 	}

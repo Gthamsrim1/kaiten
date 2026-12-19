@@ -18,6 +18,8 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
+	"github.com/Gthamsrim1/kaiten/internal/nameserver"
+	"github.com/Gthamsrim1/kaiten/internal/network"
 	"github.com/Gthamsrim1/kaiten/internal/pid1"
 )
 
@@ -46,7 +48,7 @@ func LoadPod(name string) (*Pod, error) {
 	return &p, nil
 }
 
-func CreatePod(name string, ports []container.Port, network string, hostGateway bool) (*Pod, error) {
+func CreatePod(name string, ports []container.Port, net string, hostGateway bool) (*Pod, error) {
 	if p, err := LoadPod(name); err == nil {
 		return p, nil
 	}
@@ -64,7 +66,7 @@ func CreatePod(name string, ports []container.Port, network string, hostGateway 
 	p.Full = string(setgroups) != "deny\n"
 	cmd.Process.Release()
 
-	if network == "pasta" {
+	if net == "pasta" {
 		os.MkdirAll(home.Path("pods"), 0o755)
 		if err := StartPasta(p.Pid, ports, true, hostGateway, pastaPidPath(name)); err != nil {
 			syscall.Kill(p.Pid, syscall.SIGKILL)
@@ -162,6 +164,16 @@ func PodMain() error {
 	if err := pid1.LoopbackUp(); err != nil {
 		fmt.Fprintln(status, err)
 		return err
+	}
+	if len(os.Args) > 2 && os.Args[2] == network.Pod {
+		err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("0"), 0)
+		if err == nil {
+			err = nameserver.Serve()
+		}
+		if err != nil {
+			fmt.Fprintln(status, err)
+			return err
+		}
 	}
 	fmt.Fprintln(status, "ok")
 	status.Close()

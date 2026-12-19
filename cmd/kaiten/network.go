@@ -13,13 +13,16 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/network"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
 
 func cmdNetwork(args []string) {
 	dispatch(map[string]func([]string){"create": networkCreate, "ls": networkList, "list": networkList,
-		"rm": networkRemove, "remove": networkRemove, "inspect": networkInspect, "prune": networkPrune}, args)
+		"rm": networkRemove, "remove": networkRemove, "inspect": networkInspect, "prune": networkPrune,
+		"connect": networkConnect, "disconnect": networkDisconnect}, args)
 }
 
 func networkCreate(args []string) {
@@ -80,18 +83,38 @@ func networkList(args []string) {
 	}
 }
 
-func removeNetwork(name string) error {
-	if err := network.Remove(name); err != nil {
-		return err
+func networkConnect(args []string) { changeNetwork("connect", runtime.Connect, args) }
+
+func networkDisconnect(args []string) { changeNetwork("disconnect", runtime.Disconnect, args) }
+
+func changeNetwork(name string, change func(id, network string) (*container.Container, error), args []string) {
+	cmd := newCommand("network "+name, "NETWORK CONTAINER")
+	rest := cmd.parse(args)
+	if len(rest) != 2 {
+		cmd.Usage()
+		os.Exit(1)
 	}
-	runtime.RemovePod(network.PodName(name))
-	return nil
+	c, err := container.Find(rest[1])
+	if err != nil {
+		fatal(err)
+	}
+	if c, err = change(c.ID, rest[0]); err != nil {
+		fatal(err)
+	}
+	if n, err := network.Get(rest[0]); err == nil {
+		events.Record("network", name, n.ID, events.Named(n.Name, "container", c.ID))
+	}
+	if c.State.Pid > 0 {
+		if err := shim.WriteResolvConf(c); err != nil {
+			fatal(err)
+		}
+	}
 }
 
 func networkRemove(args []string) {
 	failed := false
 	for _, name := range newCommand("network rm", "NETWORK...").parse(args) {
-		if err := removeNetwork(name); err != nil {
+		if err := runtime.RemoveNetwork(name); err != nil {
 			fmt.Fprintln(os.Stderr, "kaiten:", err)
 			failed = true
 			continue

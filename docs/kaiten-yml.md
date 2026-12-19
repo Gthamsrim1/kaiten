@@ -68,6 +68,10 @@ steps:
 | `memory`, `cpus` | Limits, e.g. `512m` and `1.5`. |
 | `cap_add`, `cap_drop`, `privileged`, `shm_size`, `group_add` | As for `kaiten run`. |
 | `sysctls` | Map of kernel options, e.g. `net.core.somaxconn: 1024`. A `net.*` option applies to every service that shares the project's network. |
+| `allow_net` | The only sites the service can reach, e.g. `[github.com, "db.example.com:5432"]`; see [Restricting a service](#restricting-a-service). |
+| `container_name` | Name of the container, instead of `PROJECT-SERVICE`. Other services can also reach it by this name. |
+| `hostname` | Host name inside the container, instead of the service name. |
+| `labels` | Map of labels for the container. Labels that kaiten sets itself (`kaiten.*`) win. |
 | `extra_hosts` | `HOST:IP` entries for `/etc/hosts`. `HOST:host-gateway` resolves to the host; services that share the project's network can then all reach services listening on the host's loopback address. |
 
 ### Readiness timings
@@ -106,6 +110,20 @@ services:
 
 Each service then gets its own network namespace and its own pasta for outbound traffic and its published ports, so two services can listen on the same port. Each network is a bridge inside the project's pod, and a service gets an address on every network it lists (`10.89.N.x`). Service names resolve to those addresses, but only for services that share a network with it; services on different networks cannot reach each other. Services without `networks` join a network called `default`. Requires `ip` from iproute2.
 
+### Restricting a service
+
+`allow_net` is `kaiten run --allow-net` for a service: it reaches the listed sites, the services it shares a network with, and nothing else.
+
+```yaml
+services:
+  agent: {image: agent, allow_net: [api.anthropic.com, github.com]}
+  db:    {image: postgres:16-alpine}
+```
+
+- Names are exact, TCP only, on ports 80 and 443 unless a port is given. The service cannot publish ports.
+- The project switches to [separate networks](#separate-networks), so services reach each other by name and no longer on `localhost`. Put a service on another network to keep the restricted one away from it.
+- A service it can reach may pass data on. Anything in `db` that opens connections on request, such as a proxy, is a way out.
+
 ## Compose files
 
 `kaiten up`, `down` and `build` read a Compose file when the project has no `kaiten.yml`: `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`, in that order. `-f FILE` reads FILE as a Compose file when its name contains `compose`, and as a `kaiten.yml` otherwise.
@@ -114,7 +132,7 @@ Each service then gets its own network namespace and its own pasta for outbound 
 |---|---|
 | `name`, `COMPOSE_PROJECT_NAME` | Project name; the directory name by default. |
 | `image` | The image to pull, or the tag of the image built by `build`. |
-| `build` (a path, or `context`, `dockerfile`, `args`) | Built with kaiten's Dockerfile builder. `target` is not supported: the last stage is built. |
+| `build` (a path, or `context`, `dockerfile`, `args`, `target`) | Built with kaiten's Dockerfile builder. `target` picks the stage to build. |
 | `command`, `entrypoint` | A string (split like a shell) or a list. |
 | `environment`, `env_file` | A mapping or a list of `KEY=VALUE`; a key without a value takes it from the shell. |
 | `ports` | Short syntax, or `target`, `published`, `host_ip`, `protocol`. |
@@ -125,11 +143,13 @@ Each service then gets its own network namespace and its own pasta for outbound 
 | `extra_hosts`, `cap_add`, `cap_drop`, `privileged`, `shm_size`, `group_add`, `sysctls` | As for `kaiten.yml`. `extra_hosts` and `sysctls` also take a mapping. |
 | `secrets` | Secrets with a `file`, mounted read-only at `/run/secrets/NAME` or at `target`. `uid`, `gid` and `mode` are ignored; other kinds of secrets are ignored with a warning. |
 | `mem_limit`, `cpus`, `deploy.resources.limits` | `memory` and `cpus`. |
+| `container_name`, `hostname`, `labels` | As for `kaiten.yml`. `labels` also takes a list of `KEY=VALUE`. |
+| `x-allow-net` | `allow_net` of `kaiten.yml`. Docker ignores keys that start with `x-`, so the file still works there, but without the restriction. |
 | `profiles` | A service with profiles starts only when one of them is in `COMPOSE_PROFILES`. |
 
 Variables use Compose syntax: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR:?error}`, and `$$` for a literal `$`. They come from the shell and from a `.env` file next to the Compose file.
 
-`networks` on a service works as described in [Separate networks](#separate-networks); aliases and network options are ignored. `container_name`, `hostname`, `expose`, `labels` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
+`networks` on a service works as described in [Separate networks](#separate-networks); aliases and network options are ignored. `expose` and `stop_grace_period` are accepted and ignored. Every other key, top-level sections such as `configs`, and options on named volumes are ignored with a warning. Override files such as `compose.override.yaml` are not merged.
 
 Services run in one pod as described under [Networking](#networking): they reach each other by service name, but two services cannot listen on the same port.
 

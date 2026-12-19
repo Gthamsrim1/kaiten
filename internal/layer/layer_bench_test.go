@@ -34,7 +34,7 @@ func BenchmarkFromTar(b *testing.B) {
 	b.SetBytes(int64(len(data)))
 	for i := 0; i < b.N; i++ {
 		st, _ := cas.Open(b.TempDir())
-		if _, err := FromTar(bytes.NewReader(data), st); err != nil {
+		if _, err := FromTar(bytes.NewReader(data), st, testBudget()); err != nil {
 			b.Fatal(err)
 		}
 	}

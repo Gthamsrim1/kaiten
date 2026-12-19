@@ -166,7 +166,7 @@ func (s *Stack) upService(name string, img *image.Image, network string, c *cont
 	} else {
 		row.Start("creating")
 	}
-	if c, err = container.New(s.File.Name+"-"+name, cfg); err != nil {
+	if c, err = container.New(s.containerName(name), cfg); err != nil {
 		return err
 	}
 	row.Status(verb)

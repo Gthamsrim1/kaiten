@@ -61,10 +61,12 @@ func Put(dir string) error {
 	if err != nil {
 		return runtime.Remove(dir)
 	}
+	record := runtime.Removal(dir)
 	to := filepath.Join(batch, filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
 	if os.MkdirAll(filepath.Dir(to), 0o755) != nil || os.Rename(dir, to) != nil {
 		return runtime.Remove(dir)
 	}
+	record()
 	return nil
 }
 

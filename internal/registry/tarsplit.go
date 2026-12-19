@@ -80,7 +80,7 @@ func VerifyTarSplit(split []byte, diffID string, content func(name string, w io.
 	return nil
 }
 
-func (c *Client) fetchSpan(d Descriptor, span []chunkedFile, st *cas.Store) (map[string][]store.ChunkRef, int64, error) {
+func (c *Client) fetchSpan(d Descriptor, span []chunkedFile, st *cas.Store, budget *layer.Budget) (map[string][]store.ChunkRef, int64, error) {
 	start, end := span[0].start, span[len(span)-1].end
 	body := io.NopCloser(bytes.NewReader(nil))
 	if end > start {
@@ -100,7 +100,7 @@ func (c *Client) fetchSpan(d Descriptor, span []chunkedFile, st *cas.Store) (map
 	for _, f := range span {
 		r.parts = f.parts
 		h := sha256.New()
-		refs, n, err := layer.StoreChunks(io.TeeReader(r, h), st)
+		refs, n, err := layer.StoreChunks(budget.Reader(io.TeeReader(r, h)), st)
 		if err != nil {
 			return nil, r.pos - start, fmt.Errorf("%s: %w", f.name, err)
 		}

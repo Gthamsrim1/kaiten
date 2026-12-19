@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
@@ -95,6 +96,9 @@ func cmdImages(args []string) {
 			used = good(fmt.Sprintf("● %d %s", n, plural(n, "container", "containers")))
 		}
 		for _, t := range names {
+			if img.Architecture != "" && img.Architecture != goruntime.GOARCH {
+				t += " " + dimmed("linux/"+img.Architecture)
+			}
 			rows = append(rows, []string{t, dimmed(image.ShortID(img.ID)[:8]), progress.Human(img.Size), dimmed(built(img.Created)), used})
 		}
 	}

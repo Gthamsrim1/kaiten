@@ -141,3 +141,37 @@ func TestContainersFiltersByProject(t *testing.T) {
 		t.Errorf("builder %+v", b)
 	}
 }
+
+func TestIdentityAndAllowNet(t *testing.T) {
+	t.Setenv("KAITEN_ROOT", t.TempDir())
+	s := load(t, `
+name: shop
+services:
+  db: {image: x, container_name: pg}
+  agent:
+    image: x
+    hostname: box
+    labels: {team: a, kaiten.project: other, kaiten.config-hash: x}
+    allow_net: [github.com]
+`)
+	img := &image.Image{ID: "sha256:abc"}
+	agent, err := s.config("agent", s.File.Services["agent"], img, "pod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.Hostname != "box" || agent.Labels["team"] != "a" || agent.Labels[labelProject] != "shop" || len(agent.Labels[labelHash]) != 16 {
+		t.Errorf("identity %+v", agent)
+	}
+	if agent.Network != "none" || len(agent.Networks) != 1 || len(agent.AllowNet) != 2 {
+		t.Errorf("network %+v", agent)
+	}
+	if got := strings.Join(agent.ExtraHosts, " "); got != "agent:10.89.0.2 db:10.89.0.3 pg:10.89.0.3" {
+		t.Errorf("hosts %s", got)
+	}
+	if db, _ := s.config("db", s.File.Services["db"], img, "pod"); db.Network != "pasta" || len(db.AllowNet) > 0 || s.containerName("db") != "pg" || s.containerName("agent") != "shop-agent" {
+		t.Errorf("db %+v", db)
+	}
+	if _, err := s.config("agent", s.File.Services["agent"], img, "host"); err == nil {
+		t.Error("allow_net on the host network was accepted")
+	}
+}

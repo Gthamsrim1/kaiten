@@ -143,8 +143,13 @@ func extractArchive(p, dst string) ([]layer.Entry, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	entries, err := layer.FromTar(tr, st)
+	budget, err := image.NewBudget()
 	if err != nil {
+		return nil, false, err
+	}
+	entries, err := layer.FromTar(tr, st, budget)
+	if err != nil {
+		st.Discard()
 		return nil, false, err
 	}
 	for i := range entries {
