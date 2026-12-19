@@ -36,7 +36,7 @@ func New(ref image.Ref, push bool) *Client {
 	if push {
 		c.scope = "pull,push"
 	}
-	if h := ref.Registry; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
+	if image.OnLoopback(ref.Registry) {
 		c.scheme = "http"
 	}
 	c.user, c.pass = Credentials(ref.Registry)
@@ -89,6 +89,9 @@ func (c *Client) authenticate(challenge string) error {
 		return nil
 	}
 
+	if realm, err := url.Parse(params["realm"]); err != nil || realm.Scheme != "https" && c.scheme != "http" {
+		return fmt.Errorf("auth %s: token server %q does not use https", c.ref.Registry, params["realm"])
+	}
 	q := url.Values{"service": {params["service"]}, "scope": append([]string{"repository:" + c.ref.Repo + ":" + c.scope}, c.extraScopes...)}
 	req, err := http.NewRequest("GET", params["realm"]+"?"+q.Encode(), nil)
 	if c.user == "<token>" {

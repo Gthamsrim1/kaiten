@@ -199,6 +199,10 @@ func (s *Store) acquire(h [32]byte, size uint32) (*chunkBuf, error) {
 			}
 			continue
 		}
+		if b, ok := s.cache.get(h); ok {
+			s.mu.Unlock()
+			return b, nil
+		}
 		c := &call{done: make(chan struct{})}
 		s.inflight[h] = c
 		s.mu.Unlock()

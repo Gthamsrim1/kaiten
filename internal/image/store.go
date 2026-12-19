@@ -59,8 +59,8 @@ func Get(s string) (*Image, error) {
 		}
 	}
 
-	prefix := hexOf(s)
-	if len(prefix) < 4 {
+	prefix := strings.TrimPrefix(s, "sha256:")
+	if len(prefix) < 4 || strings.Trim(prefix, "0123456789abcdef") != "" {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, s)
 	}
 	paths, _ := filepath.Glob(home.Path("images", prefix+"*.json"))

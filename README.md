@@ -100,7 +100,7 @@ Kaiten follows the Docker CLI, so most commands and flags work unchanged.
 | Containers | `run create start stop restart kill rm ps logs exec inspect wait pause unpause top stats cp rename port commit export` |
 | Images | `pull push images rmi tag import save load login logout image prune builder prune` |
 | Projects | `build up down` (from `kaiten.yml` or a Compose file, see below) |
-| System | `volume create/ls/rm/inspect/prune`, `network create/ls/rm/inspect/prune`, `system df/prune/info/check/service`, `doctor`, `self-update`, `version` |
+| System | `volume create/ls/rm/inspect/prune`, `network create/ls/rm/inspect/prune`, `system df/prune/info/check/service/boot`, `doctor`, `self-update`, `version` |
 
 `run` supports `-d -i -t --rm --name -e --env-file -v --tmpfs -p -P -w -u -h --entrypoint --network (pasta, host, none, container:NAME, NETWORK) --dns --add-host --read-only --restart -m --cpus --pids-limit --init --privileged --cap-add --cap-drop --security-opt --device --gpus all --ulimit -l --stop-signal --stop-timeout --pull --log-opt`, and Docker's health check flags `--health-cmd --health-interval --health-timeout --health-start-period --health-retries --no-healthcheck`. `--add-host NAME:host-gateway` resolves to the host.
 
@@ -115,6 +115,15 @@ In a terminal, an attached `run` (no `-d`) and a foreground `up` take two keys: 
 `kaiten save` writes archives that both `docker load` and OCI tools accept (docker-archive plus an OCI image layout), and `kaiten load` reads `docker save` output or an OCI layout. `kaiten login` stores credentials in Docker's credential helper (`credsStore`, `credHelpers`) when one is configured, and pulls reuse existing `docker login` credentials. Pulls resume interrupted downloads. For `zstd:chunked` layers (as `podman push --compression-format zstd:chunked` writes them) kaiten reads the layer's table of contents and, when at least a quarter of the layer is already stored, downloads only the files it does not have; each file is checked against its digest and the reassembled layer against the image's diff ID, and any mismatch falls back to downloading the whole layer. An image without a linux/amd64 build runs its 386 build (arm64 hosts likewise fall back to arm). Pushes upload layers in parallel, mount layers that already exist in another repository of the registry, and send large layers in chunks. `kaiten push --compression zstd:chunked` writes zstd:chunked layers instead of gzip, so the image starts lazily with kaiten and pulls partially with podman; it needs Docker 23 or newer to pull ([ADR 0003](docs/adr/0003-push-zstd-chunked.md)).
 
 `run`, `create` and `up` start zstd:chunked images without pulling them first. They fetch each layer's table of contents and start the container right away. Files are fetched in ranges as the container reads them, and each chunk is checked against its digest. A detached `kaiten __fill` downloads the rest in the background, checks the layer against the image's diff ID and stores it like a normal pull. `kaiten pull` and the commands that read layer content (`save`, `push`, `build`) finish such an image first, and `rmi` stops its background pull. A service of `up` can't reach a registry on the host's `localhost` from its pod, so an image from one finishes pulling before the service starts; `--network container:NAME` always waits for the whole image. Gzip layers are always pulled before the container starts. See [ADR 0001](docs/adr/0001-lazy-pull.md).
+
+### Starting containers at boot
+
+```sh
+kaiten run -d --name web --restart always -p 8080:80 nginx
+kaiten system boot --enable
+```
+
+`--enable` is needed once per user. It installs and enables a systemd user unit, `kaiten-boot.service`, and turns on lingering, so your containers start when the machine boots, before you log in. Like Docker, it starts containers with `--restart always`, and those with `--restart unless-stopped` that you had not stopped yourself. `kaiten system boot --disable` turns it off, and `kaiten doctor` shows whether it is on. Without systemd, run `kaiten system boot` from cron with `@reboot`.
 
 ### Docker API
 
@@ -231,7 +240,7 @@ kaiten run (your user)
 ```
 
 - Images started lazily are served by the same FUSE filesystem: missing chunks are fetched from the registry in ranges, checked, and kept in a staging file until the background fill moves the layer into the chunk store.
-- The shim records state, writes logs and applies restart policies. With no daemon, `--restart` applies while the shim lives; it does not restart containers after a reboot.
+- The shim records state, writes logs and applies restart policies. With no daemon, `--restart` applies while the shim lives; after a reboot, `kaiten system boot` starts the containers again ([how to enable it](#starting-containers-at-boot)). When systemd shuts the machine down, the shim stops its container and does not restart it.
 - `exec` joins the container's user and pid namespaces with nsenter; a kaiten helper joins the rest, applies the container's capabilities and seccomp filter, switches user and execs the command.
 - pasta provides rootless networking and port publishing.
 - Limits come from a delegated systemd user scope per container.
@@ -242,6 +251,10 @@ kaiten run (your user)
 - **Docker's defaults.** Containers get Docker's default capability set and Docker's default seccomp profile (embedded from [moby/profiles](https://github.com/moby/profiles), compiled to BPF at start), and masked and read-only paths in `/proc` and `/sys` like Docker's. Syscalls newer than the profile's table return `ENOSYS`, so libc falls back instead of failing.
 - **`--security-opt`** accepts `seccomp=unconfined`, `seccomp=PROFILE.json` (Docker's format) and `no-new-privileges`. `--privileged` keeps every capability and disables seccomp, as in Docker.
 - **`exec` is confined like the container**: same capabilities, seccomp filter and namespaces.
+- **Host services on loopback are out of reach.** A container cannot connect to what listens on the host's `127.0.0.1`, unless it is run with `--add-host NAME:host-gateway` or `--network host`.
+- **Downloads are checked.** Manifests, configs and layers must match the digests that name them. Content is shared between images only under a digest kaiten computed itself, so one image cannot replace files or layers of another. An unreadable `registries.json` stops pulls instead of turning off `verify`.
+- **`kaiten cp` and mounts stay inside the container.** Symlinks in an image or container resolve within it, never on the host.
+- **Private data.** The data directory is readable only by you (mode 0700), because it holds container environments and files.
 - **Runtime binary hidden.** While kaiten's own binary runs inside a container (pid 1 before exec, `--init`, the exec helper) it is non-dumpable, so container root cannot open it through `/proc/PID/exe` (the CVE-2019-5736 pattern), and no file descriptors other than stdio reach the container's command (CVE-2024-21626).
 
 ## Crash safety

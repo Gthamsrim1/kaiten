@@ -13,6 +13,8 @@ import (
 	"net/http"
 	goruntime "runtime"
 	"strings"
+
+	"github.com/Gthamsrim1/kaiten/internal/image"
 )
 
 const (
@@ -115,6 +117,9 @@ func (c *Client) manifest(ref string) (*Manifest, string, error) {
 	}
 	sum := sha256.Sum256(body)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
+	if strings.Contains(ref, ":") && ref != digest {
+		return nil, "", fmt.Errorf("manifest %s: the registry returned %s instead of %s", c.ref, digest, ref)
+	}
 
 	var m Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -122,6 +127,11 @@ func (c *Client) manifest(ref string) (*Manifest, string, error) {
 	}
 	if m.SchemaVersion != 2 {
 		return nil, "", fmt.Errorf("%s: unsupported manifest schema %d", c.ref, m.SchemaVersion)
+	}
+	for _, d := range append([]Descriptor{m.Config}, m.Layers...) {
+		if err := image.CheckDigest(d.Digest); err != nil && len(m.Manifests) == 0 {
+			return nil, "", fmt.Errorf("manifest %s: %w", c.ref, err)
+		}
 	}
 	return &m, digest, nil
 }

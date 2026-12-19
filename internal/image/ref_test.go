@@ -44,8 +44,8 @@ func TestOnLoopback(t *testing.T) {
 		"192.168.1.10:5000/app":  false,
 		"ghcr.io/org/app":        false,
 	} {
-		if got := onLoopback(source); got != want {
-			t.Errorf("onLoopback(%q) = %v, want %v", source, got, want)
+		if got := OnLoopback(source); got != want {
+			t.Errorf("OnLoopback(%q) = %v, want %v", source, got, want)
 		}
 	}
 }

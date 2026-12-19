@@ -42,7 +42,7 @@ func writeTar(w io.Writer, src, base string, skip map[string]bool) error {
 				return err
 			}
 		}
-		hdr, err := tar.FileInfoHeader(info, link)
+		hdr, err := tar.FileInfoHeader(nameless{info}, link)
 		if err != nil {
 			return nil
 		}
@@ -51,7 +51,6 @@ func writeTar(w io.Writer, src, base string, skip map[string]bool) error {
 		if info.IsDir() {
 			hdr.Name += "/"
 		}
-		hdr.Uname, hdr.Gname = "", ""
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
@@ -71,6 +70,11 @@ func writeTar(w io.Writer, src, base string, skip map[string]bool) error {
 	}
 	return tw.Close()
 }
+
+type nameless struct{ os.FileInfo }
+
+func (nameless) Uname() (string, error) { return "", nil }
+func (nameless) Gname() (string, error) { return "", nil }
 
 func extractTar(r io.Reader, dst string, archive bool) error {
 	if info, err := os.Stat(dst); err != nil || !info.IsDir() {

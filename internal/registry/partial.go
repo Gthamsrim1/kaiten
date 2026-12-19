@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	goruntime "runtime"
+	"sync"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
 	"github.com/Gthamsrim1/kaiten/internal/image"
@@ -67,11 +69,20 @@ func (cl *chunkIndex) remember(entries []layer.Entry, st *cas.Store) {
 			files[f.name] = f
 		}
 	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, goruntime.GOMAXPROCS(0))
 	for _, e := range entries {
 		if f, ok := files[e.Path]; ok && len(e.Chunks) > 0 && e.Size == f.size {
-			st.RememberFile(f.digest, e.Chunks)
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				if st.VerifyFile(f.digest, e.Chunks) {
+					st.RememberFile(f.digest, e.Chunks)
+				}
+			})
 		}
 	}
+	wg.Wait()
 }
 
 const rememberMin = 16 << 10

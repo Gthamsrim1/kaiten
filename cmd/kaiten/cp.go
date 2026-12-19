@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
-	"github.com/Gthamsrim1/kaiten/internal/fsutil"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"github.com/Gthamsrim1/kaiten/internal/shim"
 )
@@ -118,7 +117,7 @@ func cpMain(command string, args []string) error {
 			root, err = shim.MountRootfs(c, full)
 		}
 		if err == nil {
-			err = copyIn(root, dir, src, dst, archive)
+			err = copyInChild(append([]string{root}, args[1:]...))
 		}
 		if err != nil {
 			fmt.Fprintln(status, err)
@@ -128,32 +127,4 @@ func cpMain(command string, args []string) error {
 		return nil
 	}
 	return copyIn(root, dir, src, dst, archive)
-}
-
-func copyIn(root, dir, src, dst string, archive bool) error {
-	if dir == "export" {
-		return writeTar(os.Stdout, root+"/", root+"/", mountPoints(root))
-	}
-	var err error
-	if dir == "in" {
-		dst, err = fsutil.SecureJoin(root, dst)
-	} else {
-		src, err = fsutil.SecureJoin(root, src)
-	}
-	if err != nil {
-		return err
-	}
-	switch {
-	case dst == "-":
-		return writeTar(os.Stdout, src, filepath.Dir(src), nil)
-	case src == "-":
-		return extractTar(os.Stdin, dst, archive)
-	}
-	if info, err := os.Stat(dst); err == nil && info.IsDir() {
-		dst = filepath.Join(dst, filepath.Base(src))
-	}
-	if archive {
-		return fsutil.CopyTree(src, dst)
-	}
-	return fsutil.CopyTreeAs(src, dst, 0, 0)
 }

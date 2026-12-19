@@ -44,7 +44,8 @@ type simpleSigning struct {
 func requiredKey(ref image.Ref) string {
 	best, key := -1, ""
 	repo := ref.Registry + "/" + ref.Repo
-	for scope, k := range readSources().Verify {
+	cfg, _ := readSources()
+	for scope, k := range cfg.Verify {
 		scope = strings.TrimSuffix(scope, "/")
 		if (repo == scope || strings.HasPrefix(repo, scope+"/") || ref.Repository() == scope ||
 			strings.HasPrefix(ref.Repository(), scope+"/")) && len(scope) > best {

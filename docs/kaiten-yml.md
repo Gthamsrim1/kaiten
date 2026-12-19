@@ -63,7 +63,7 @@ steps:
 | `tmpfs` | Paths to mount as tmpfs. |
 | `after` | Services that must start (and be ready) first. |
 | `ready` | Command run inside the service with `/bin/sh -c` until it exits 0, or a mapping with `cmd` and the timings below. After start-up it keeps running as the container's health check, so `kaiten ps` shows the service as healthy or unhealthy. Without `ready` the image's `HEALTHCHECK` is used. |
-| `restart` | `no`, `always`, `unless-stopped`, `on-failure[:N]`. |
+| `restart` | `no`, `always`, `unless-stopped`, `on-failure[:N]`. `always` and `unless-stopped` also apply after a reboot once `kaiten system boot --enable` has been run. |
 | `user`, `workdir`, `read_only`, `init` | As for `kaiten run`. |
 | `memory`, `cpus` | Limits, e.g. `512m` and `1.5`. |
 

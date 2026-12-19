@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -15,9 +16,13 @@ import (
 
 const DNSForward = "169.254.1.1"
 
-func StartPasta(pid int, ports []container.Port, fromHost bool, pidFile string) error {
+func StartPasta(pid int, ports []container.Port, fromHost, hostLoopback bool, pidFile string) error {
 	args := []string{"--config-net", "--quiet", "--dns-forward", DNSForward, "-T", "none", "-U", "none"}
+	if !hostLoopback {
+		args = append(args, "--no-map-gw")
+	}
 	if pidFile != "" {
+		os.Remove(pidFile)
 		args = append(args, "--pid", pidFile)
 	}
 	args = append(args, portArgs(ports)...)

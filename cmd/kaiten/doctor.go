@@ -39,6 +39,7 @@ func cmdDoctor(args []string) {
 		{what: "systemd user session (--memory, --cpus, --pids-limit, pause, stats)",
 			ok:  exec.Command("systemctl", "--user", "show-environment").Run() == nil,
 			fix: "log in through systemd-logind, or: sudo loginctl enable-linger " + u.Username, optional: true},
+		{what: "containers start at boot (--restart always, unless-stopped)", ok: bootEnabled(), fix: "kaiten system boot --enable", optional: true},
 	}
 
 	failed := false

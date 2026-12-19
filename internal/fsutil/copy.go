@@ -11,58 +11,89 @@ import (
 	"syscall"
 )
 
-func CopyTree(src, dst string) error { return copyTree(src, dst, -1, -1) }
+type Tree interface {
+	Lstat(name string) (os.FileInfo, error)
+	Open(name string) (*os.File, error)
+	Readlink(name string) (string, error)
+	MkdirAll(name string, perm os.FileMode) error
+	Symlink(target, name string) error
+	OpenFile(name string, flag int, perm os.FileMode) (*os.File, error)
+	Lchown(name string, uid, gid int) error
+}
 
-func CopyTreeAs(src, dst string, uid, gid int) error { return copyTree(src, dst, uid, gid) }
+type Host struct{}
 
-func copyTree(src, dst string, uid, gid int) error {
-	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+func (Host) Lstat(name string) (os.FileInfo, error)       { return os.Lstat(name) }
+func (Host) Open(name string) (*os.File, error)           { return os.Open(name) }
+func (Host) Readlink(name string) (string, error)         { return os.Readlink(name) }
+func (Host) MkdirAll(name string, perm os.FileMode) error { return os.MkdirAll(name, perm) }
+func (Host) Symlink(target, name string) error            { return os.Symlink(target, name) }
+func (Host) Lchown(name string, uid, gid int) error       { return os.Lchown(name, uid, gid) }
+func (Host) OpenFile(name string, flag int, perm os.FileMode) (*os.File, error) {
+	return os.OpenFile(name, flag, perm)
+}
+
+func CopyTree(src, dst string) error { return CopyBetween(Host{}, src, Host{}, dst, -1, -1) }
+
+func CopyBetween(from Tree, src string, to Tree, dst string, uid, gid int) error {
+	info, err := from.Lstat(src)
+	if err != nil {
+		return err
+	}
+	owner := func() {
+		if st := info.Sys().(*syscall.Stat_t); uid < 0 {
+			to.Lchown(dst, int(st.Uid), int(st.Gid))
+		} else {
+			to.Lchown(dst, uid, gid)
+		}
+	}
+
+	switch {
+	case info.IsDir():
+		if err := to.MkdirAll(dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		owner()
+		if d, err := to.Open(dst); err == nil {
+			d.Chmod(info.Mode())
+			d.Close()
+		}
+		dir, err := from.Open(src)
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, p)
-		out := filepath.Join(dst, rel)
-		st := info.Sys().(*syscall.Stat_t)
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		for _, name := range names {
+			if err := CopyBetween(from, filepath.Join(src, name), to, filepath.Join(dst, name), uid, gid); err != nil {
+				return err
+			}
+		}
+		return err
 
-		switch {
-		case info.IsDir():
-			if err := os.MkdirAll(out, info.Mode().Perm()); err != nil {
-				return err
-			}
-		case info.Mode()&os.ModeSymlink != 0:
-			link, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-			if err := os.Symlink(link, out); err != nil {
-				return err
-			}
-		case info.Mode().IsRegular():
-			if err := copyFile(p, out, info.Mode().Perm()); err != nil {
-				return err
-			}
-		default:
-			return nil
+	case info.Mode()&os.ModeSymlink != 0:
+		link, err := from.Readlink(src)
+		if err == nil {
+			err = to.Symlink(link, dst)
 		}
-		if uid >= 0 {
-			os.Lchown(out, uid, gid)
-		} else {
-			os.Lchown(out, int(st.Uid), int(st.Gid))
+		if err == nil {
+			owner()
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			os.Chmod(out, info.Mode())
-		}
-		return nil
-	})
+		return err
+
+	case info.Mode().IsRegular():
+		return copyFile(from, src, to, dst, info.Mode(), owner)
+	}
+	return nil
 }
 
-func copyFile(src, dst string, perm os.FileMode) error {
-	in, err := os.Open(src)
+func copyFile(from Tree, src string, to Tree, dst string, mode os.FileMode, owner func()) error {
+	in, err := from.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	out, err := to.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
 	if err != nil {
 		return err
 	}
@@ -70,5 +101,7 @@ func copyFile(src, dst string, perm os.FileMode) error {
 		out.Close()
 		return err
 	}
+	owner()
+	out.Chmod(mode)
 	return out.Close()
 }

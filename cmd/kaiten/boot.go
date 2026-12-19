@@ -8,24 +8,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
 func cmdBoot(args []string) {
-	newCommand("system boot", "").parse(args)
+	cmd := newCommand("system boot", "[--enable | --disable]")
+	enable := cmd.bool("enable", "start containers with --restart always or unless-stopped whenever this machine boots")
+	disable := cmd.bool("disable", "stop starting containers at boot")
+	cmd.parse(args)
+	switch {
+	case *enable:
+		enableBoot()
+		return
+	case *disable:
+		disableBoot()
+		return
+	}
 	list, err := container.List()
 	if err != nil {
 		fatal(err)
 	}
+	slices.Reverse(list)
+	list = slices.DeleteFunc(list, func(c *container.Container) bool { return !startsAtBoot(c) })
+	if slices.ContainsFunc(list, func(c *container.Container) bool { return c.Config.Network != "none" }) {
+		awaitRoute(30 * time.Second)
+	}
 	failed := false
-	for i := len(list) - 1; i >= 0; i-- {
-		c := list[i]
-		if !startsAtBoot(c) {
-			continue
-		}
+	for _, c := range list {
 		if _, err := runtime.Start(c, false); err != nil {
 			fmt.Fprintf(os.Stderr, "kaiten: %s: %v\n", c.Name, err)
 			failed = true
@@ -39,15 +53,28 @@ func cmdBoot(args []string) {
 }
 
 func startsAtBoot(c *container.Container) bool {
-	if alive(c) {
+	if alive(c) || c.State.Status == container.Created || !c.Config.RestartsAtBoot() {
 		return false
 	}
-	policy, _, _ := strings.Cut(c.Config.Restart, ":")
-	switch policy {
-	case "always":
-		return true
-	case "unless-stopped":
-		return !container.StoppedByUser(c.ID)
+	return c.Config.Restart == "always" || !container.StoppedByUser(c.ID)
+}
+
+func awaitRoute(timeout time.Duration) {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		if hasDefaultRoute("/proc/net/route", 1, 7, "00000000") || hasDefaultRoute("/proc/net/ipv6_route", 0, 1, strings.Repeat("0", 32)) {
+			return
+		}
+	}
+	fmt.Fprintln(os.Stderr, "kaiten: no default route yet; starting containers anyway")
+}
+
+func hasDefaultRoute(file string, dst, mask int, zero string) bool {
+	data, _ := os.ReadFile(file)
+	for line := range strings.Lines(string(data)) {
+		f := strings.Fields(line)
+		if len(f) > mask && f[dst] == zero && strings.Trim(f[mask], "0") == "" && f[len(f)-1] != "lo" {
+			return true
+		}
 	}
 	return false
 }
@@ -67,7 +94,7 @@ func cmdGenerate(args []string) {
 		fatal(err)
 	}
 	if *boot {
-		fmt.Print(bootUnit(self))
+		fmt.Print(bootUnit())
 		return
 	}
 	if len(names) != 1 {
@@ -78,22 +105,6 @@ func cmdGenerate(args []string) {
 		fatal(err)
 	}
 	fmt.Print(containerUnit(self, c))
-}
-
-func bootUnit(self string) string {
-	return fmt.Sprintf(`[Unit]
-Description=Start kaiten containers that restart always or unless stopped
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=%s system boot
-
-[Install]
-WantedBy=default.target
-`, self)
 }
 
 func containerUnit(self string, c *container.Container) string {
