@@ -57,7 +57,9 @@ func StartWith(c *container.Container, stdio *Stdio) (int, error) {
 
 	var ready *os.File
 	var err error
-	if c.Config.Pod != "" {
+	if c.Config.PidOf != "" {
+		ready, err = startWithNetworkOf(cmd, c, c.Config.PidOf)
+	} else if c.Config.Pod != "" {
 		if err := ensurePod(c.Config.Pod); err != nil {
 			return 0, fmt.Errorf("pod %s: %w", c.Config.Pod, err)
 		}
@@ -124,10 +126,11 @@ func ensurePod(name string) error {
 	}
 	list, _ := container.List()
 	var ports []container.Port
-	shared := false
+	shared, gateway := false, false
 	for _, o := range list {
 		if o.Config.Pod == name && o.Config.Network == "pod" {
 			shared = true
+			gateway = gateway || o.Config.WantsHostGateway()
 			ports = append(ports, o.Config.Ports...)
 		}
 	}
@@ -135,7 +138,7 @@ func ensurePod(name string) error {
 	if _, err := exec.LookPath("pasta"); err == nil && shared {
 		network = "pasta"
 	}
-	_, err := CreatePod(name, ports, network)
+	_, err := CreatePod(name, ports, network, gateway)
 	return err
 }
 
@@ -151,5 +154,5 @@ func startWithNetworkOf(cmd *exec.Cmd, c *container.Container, id string) (*os.F
 		return nil, err
 	}
 	setgroups, _ := os.ReadFile(fmt.Sprintf("/proc/%d/setgroups", owner.State.Pid))
-	return startJoined(cmd, c, owner.State.Pid, string(setgroups) != "deny\n", true)
+	return startJoined(cmd, c, owner.State.Pid, string(setgroups) != "deny\n", owner.Config.Network != "host")
 }

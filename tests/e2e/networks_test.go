@@ -91,7 +91,7 @@ func TestNetworkCreate(t *testing.T) {
 	}
 	ok(t, "rm", "-f", "n1", "n2", "n3")
 	ok(t, "network", "rm", "front")
-	ok(t, "network", "prune")
+	ok(t, "network", "prune", "-f")
 	if out := ok(t, "network", "ls", "-q"); out != "" {
 		t.Errorf("networks left: %q", out)
 	}

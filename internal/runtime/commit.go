@@ -94,11 +94,12 @@ func commitUpper(id, opts string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	img.History = image.Record(base.LayerHistory(), len(base.Layers), len(img.Layers), "kaiten commit "+c.Name)
 	if changes.Author != "" || changes.Comment != "" {
 		img.Author, img.Comment = changes.Author, changes.Comment
-		if err := image.Save(img); err != nil {
-			return "", err
-		}
+	}
+	if err := image.Save(img); err != nil {
+		return "", err
 	}
 	fmt.Println(img.ID)
 	return img.ID, nil

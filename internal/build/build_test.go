@@ -54,7 +54,7 @@ func TestCopyFromContext(t *testing.T) {
 	r := &project.Recipe{From: "scratch", Workdir: "/app", Steps: []project.Step{
 		{Copy: "src/ ./"},
 		{Copy: "*.txt /docs/"},
-		{Copy: "--chown=1000:50 a.txt /owned"},
+		{Copy: "--chown=1000:50 --chmod=4711 a.txt /owned"},
 		{Copy: "a.txt rel/renamed.txt"},
 		{Copy: "a.txt ."},
 		{Copy: "b.txt rel/.."},
@@ -81,6 +81,9 @@ func TestCopyFromContext(t *testing.T) {
 	}
 	if o := layer.Lookup(root, "owned").Entry; o.UID != 1000 || o.GID != 50 {
 		t.Errorf("--chown: %d:%d", o.UID, o.GID)
+	}
+	if m := layer.Lookup(root, "owned").Entry.Mode; m != 0o4711 {
+		t.Errorf("--chmod: %o", m)
 	}
 	cfg := img.Config
 	if cfg.WorkingDir != "/app" || !reflect.DeepEqual(cfg.Cmd, []string{"python", "main.py"}) || cfg.Labels["k"] != "v" {
@@ -150,6 +153,7 @@ func TestBuildErrors(t *testing.T) {
 	dir := context(t)
 	for name, r := range map[string]*project.Recipe{
 		"run on scratch":   {From: "scratch", Steps: []project.Step{{Run: "echo hi"}}},
+		"bad --chmod":      {From: "scratch", Steps: []project.Step{{Copy: "--chmod=u+x a.txt /x"}}},
 		"missing source":   {From: "scratch", Steps: []project.Step{{Copy: "nope.txt /"}}},
 		"no destination":   {From: "scratch", Steps: []project.Step{{Copy: "a.txt"}}},
 		"missing --from":   {From: "scratch", Steps: []project.Step{{Copy: "--from=ghost /x /y"}}},

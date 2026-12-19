@@ -12,22 +12,28 @@ import (
 	"strings"
 )
 
-func RemoveTree(dir string) error {
+func Mounted(dir string) error {
 	dir = filepath.Clean(dir)
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		fields := strings.Fields(s.Text())
 		if len(fields) > 4 && strings.HasPrefix(fields[4]+"/", dir+"/") {
-			f.Close()
 			return fmt.Errorf("refusing to remove %s: %s is still mounted", dir, fields[4])
 		}
 	}
-	f.Close()
-	return os.RemoveAll(dir)
+	return nil
+}
+
+func RemoveTree(dir string) error {
+	if err := Mounted(dir); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Clean(dir))
 }
 
 func Remove(dir string) error {
@@ -47,8 +53,19 @@ func NSMain(args []string) error {
 	switch {
 	case len(args) == 2 && args[0] == "rm":
 		err = RemoveTree(args[1])
+	case len(args) > 1 && args[0] == "size":
+		for _, dir := range args[1:] {
+			n, _ := treeSize(dir)
+			fmt.Println(n)
+		}
 	case len(args) == 3 && args[0] == "commit":
 		_, err = commitUpper(args[1], args[2])
+	case len(args) == 2 && args[0] == "diff":
+		err = printDiff(args[1])
+	case len(args) == 4 && args[0] == "snapshot":
+		err = saveTree(args[1], args[2], args[3])
+	case len(args) == 4 && args[0] == "restore":
+		err = restoreTree(args[1], args[2], args[3])
 	default:
 		err = fmt.Errorf("unknown namespace operation %q", args)
 	}

@@ -104,13 +104,16 @@ func networkRemove(args []string) {
 }
 
 func networkPrune(args []string) {
-	newCommand("network prune", "").parse(args)
+	cmd := newCommand("network prune", "[OPTIONS]")
+	p := newPruning(cmd.pruneFlags())
+	cmd.parsePrune(args)
 	list, _ := network.List()
 	for _, n := range list {
-		if len(network.Users(n.Name)) == 0 && removeNetwork(n.Name) == nil {
-			fmt.Println(dimmed("○"), "removed network", n.Name)
+		if len(network.Users(n.Name)) == 0 {
+			p.networks = append(p.networks, n.Name)
 		}
 	}
+	p.run()
 }
 
 func networkInspect(args []string) {

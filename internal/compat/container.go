@@ -26,7 +26,7 @@ func Container(c *container.Container) ContainerJSON {
 		RestartCount: st.Restarts, Driver: "kaiten",
 		State: State{Status: string(st.Status), Running: st.Status == container.Running || st.Status == container.Paused,
 			Paused: st.Status == container.Paused, Restarting: st.Status == container.Restarting,
-			OOMKilled: st.ExitCode == 137 && st.Status == container.Exited, Pid: st.Pid, ShimPid: st.ShimPid,
+			OOMKilled: st.OOMKilled, Pid: st.Pid, ShimPid: st.ShimPid,
 			ExitCode: st.ExitCode, Error: st.Error, StartedAt: stamp(st.StartedAt), FinishedAt: stamp(st.FinishedAt), Health: st.Health},
 		Config: Config{Hostname: cfg.Hostname, User: cfg.User, Tty: cfg.Tty, OpenStdin: cfg.Interactive,
 			Env: cfg.Env, Cmd: cfg.Cmd, Image: cfg.Image, WorkingDir: cfg.WorkDir, Labels: cfg.Labels,
@@ -34,7 +34,7 @@ func Container(c *container.Container) ContainerJSON {
 		HostConfig: HostConfig{NetworkMode: network(cfg), AutoRemove: cfg.AutoRemove, CapAdd: cfg.CapAdd,
 			CapDrop: cfg.CapDrop, Dns: cfg.DNS, ExtraHosts: cfg.ExtraHosts, Privileged: cfg.Privileged,
 			ReadonlyRootfs: cfg.ReadOnly, Memory: cfg.Memory, NanoCpus: int64(cfg.CPUs * 1e9),
-			PidsLimit: cfg.PidsLimit, Init: cfg.Init, Tmpfs: map[string]string{}},
+			AllowNet: cfg.AllowNet, PidsLimit: cfg.PidsLimit, Init: cfg.Init, Tmpfs: map[string]string{}},
 		NetworkSettings: NetworkSettings{Ports: map[string][]PortBinding{}},
 	}
 	if len(cfg.Cmd) > 0 {

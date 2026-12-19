@@ -31,6 +31,7 @@ type ociConfig struct {
 	RootFS       struct {
 		DiffIDs []string `json:"diff_ids"`
 	} `json:"rootfs"`
+	History []image.History `json:"history"`
 }
 
 type Reporter interface {
@@ -250,7 +251,7 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 
 	img := &image.Image{
 		ID: m.Config.Digest, Created: cfg.Created, Architecture: cfg.Architecture,
-		OS: cfg.OS, Config: cfg.Config, Size: size,
+		OS: cfg.OS, Config: cfg.Config, Size: size, History: cfg.History,
 	}
 	for i, d := range m.Layers {
 		img.Layers = append(img.Layers, d.Digest)

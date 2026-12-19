@@ -74,6 +74,22 @@ func LookupData(passwdFile, groupFile []byte, spec string) (User, error) {
 	return u, nil
 }
 
+func (u *User) AddGroups(root string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "etc/group"))
+	groups := parse(data)
+	for _, n := range names {
+		gid, err := lookupGroup(groups, n)
+		if err != nil {
+			return err
+		}
+		u.Groups = append(u.Groups, gid)
+	}
+	return nil
+}
+
 func lookupGroup(groups [][]string, g string) (uint32, error) {
 	for _, f := range groups {
 		if len(f) >= 3 && (f[0] == g || f[2] == g) {

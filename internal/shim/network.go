@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Gthamsrim1/kaiten/internal/allownet"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/fsutil"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -30,6 +31,9 @@ func writeEtcFiles(c *container.Container, rootfs string) error {
 		ip = "127.0.0.1"
 	}
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" + ip + "\t" + c.Config.Hostname + "\n"
+	for _, h := range allownet.Hosts(c.Config.AllowNet) {
+		hosts += h.IP + "\t" + h.Name + "\n"
+	}
 	for _, h := range c.Config.ExtraHosts {
 		if name, addr, ok := strings.Cut(h, ":"); ok {
 			if addr == "host-gateway" {

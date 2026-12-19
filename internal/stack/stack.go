@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
 
@@ -119,6 +120,21 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 	if cfg.Mounts, err = container.ParseMounts(vols, svc.Tmpfs); err != nil {
 		return cfg, err
 	}
+	for _, sec := range svc.Secrets {
+		m := container.Mount{Type: "bind", Source: s.path(sec.File), Target: sec.Target, ReadOnly: true}
+		if _, err := os.Stat(m.Source); err != nil {
+			return cfg, fmt.Errorf("secret %s: %w", sec.Name, err)
+		}
+		cfg.Mounts = append(cfg.Mounts, m)
+	}
+	cfg.CapAdd, cfg.CapDrop, cfg.Privileged = svc.CapAdd, svc.CapDrop, svc.Privileged
+	cfg.GroupAdd, cfg.Sysctls = svc.GroupAdd, svc.Sysctls
+	if cfg.ShmSize, err = container.ParseBytes(svc.ShmSize); err != nil {
+		return cfg, err
+	}
+	if err := container.CheckSysctls(cfg.Sysctls, network); err != nil {
+		return cfg, err
+	}
 	if network == "pod" {
 		if cfg.Ports, err = container.ParsePorts(svc.Ports, false, nil); err != nil {
 			return cfg, err
@@ -135,11 +151,21 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 		}
 		sort.Strings(cfg.ExtraHosts)
 	}
+	cfg.ExtraHosts = append(append([]string(nil), svc.ExtraHosts...), cfg.ExtraHosts...)
 
 	data, _ := json.Marshal(cfg)
 	sum := sha256.Sum256(data)
 	cfg.Labels[labelHash] = hex.EncodeToString(sum[:8])
 	return cfg, nil
+}
+
+func (s *Stack) wantsHostGateway() bool {
+	for _, svc := range s.File.Services {
+		if (container.Config{ExtraHosts: svc.ExtraHosts}).WantsHostGateway() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Stack) ports() ([]container.Port, error) {

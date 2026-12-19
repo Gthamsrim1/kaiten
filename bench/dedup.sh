@@ -48,6 +48,6 @@ for img in alpine dd:v2; do
 done
 
 "$K" rmi dd:v1 dd:v2 dd:v3 >/dev/null 2>&1 || true
-"$K" image prune -a >/dev/null 2>&1 || true
+"$K" image prune -a -f >/dev/null 2>&1 || true
 for e in "${ENGINES[@]}"; do eng "$e" rmi dd:v1 dd:v2 dd:v3 >/dev/null 2>&1; done
 true

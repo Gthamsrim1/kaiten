@@ -22,13 +22,25 @@ import (
 )
 
 func OCIConfig(img *Image, diffIDs []string) []byte {
+	history := img.LayerHistory()
+	for i := range history {
+		if history[i].Created.IsZero() {
+			history[i].Created = img.Created
+		}
+		if history[i].CreatedBy == "" {
+			history[i].CreatedBy = "kaiten"
+		}
+	}
+	if n := len(history); n > 0 && (img.Comment != "" || img.Author != "") {
+		history[n-1].Comment, history[n-1].Author = img.Comment, img.Author
+	}
 	cfg := map[string]any{
 		"architecture": img.Architecture,
 		"os":           "linux",
 		"created":      img.Created.Format(time.RFC3339Nano),
 		"config":       img.Config,
 		"rootfs":       map[string]any{"type": "layers", "diff_ids": diffIDs},
-		"history":      []map[string]string{{"created": img.Created.Format(time.RFC3339), "created_by": "kaiten", "comment": img.Comment, "author": img.Author}},
+		"history":      history,
 	}
 	if img.Author != "" {
 		cfg["author"] = img.Author

@@ -14,7 +14,8 @@ type Mount struct {
 	Type     string
 	Source   string `json:",omitempty"`
 	Target   string
-	ReadOnly bool `json:",omitempty"`
+	ReadOnly bool  `json:",omitempty"`
+	Size     int64 `json:",omitempty"`
 }
 
 type Port struct {
@@ -61,6 +62,11 @@ type Config struct {
 	Ulimits         []Ulimit           `json:",omitempty"`
 	Healthcheck     *image.Healthcheck `json:",omitempty"`
 	Networks        []Attachment       `json:",omitempty"`
+	PidOf           string             `json:",omitempty"`
+	AllowNet        []string           `json:",omitempty"`
+	ShmSize         int64              `json:",omitempty"`
+	GroupAdd        []string           `json:",omitempty"`
+	Sysctls         map[string]string  `json:",omitempty"`
 }
 
 type Status string
@@ -82,6 +88,7 @@ type State struct {
 	FinishedAt time.Time `json:",omitzero"`
 	Error      string    `json:",omitempty"`
 	Restarts   int       `json:",omitempty"`
+	OOMKilled  bool      `json:",omitempty"`
 	Health     *Health   `json:"-"`
 }
 

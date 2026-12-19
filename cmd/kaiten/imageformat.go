@@ -44,7 +44,12 @@ func newImageRow(img *image.Image, name, id string, users int) imageRow {
 		CreatedAt: img.Created.Format("2006-01-02 15:04:05 -0700 MST"), Containers: users, created: img.Created}
 }
 
-func (r imageRow) CreatedSince() string { return humanDuration(time.Since(r.created)) + " ago" }
+func (r imageRow) CreatedSince() string {
+	if r.created.Unix() <= 0 {
+		return "unknown"
+	}
+	return humanDuration(time.Since(r.created)) + " ago"
+}
 
 func imageMatch(img *image.Image, names []string, f filters) bool {
 	if !f.any("dangling", func(v string) bool { return (v == "true") == (len(names) == 0) }) {

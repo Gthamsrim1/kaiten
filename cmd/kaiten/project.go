@@ -187,6 +187,9 @@ func cmdDown(args []string) {
 	}
 	s := loadStack(defaultFile(*file))
 	err := s.Down(*volumes)
+	if *volumes {
+		defer undoHint()
+	}
 	if *rmi != "" {
 		for _, ref := range projectImages(s.File, *rmi == "all") {
 			if imageExists(ref) {

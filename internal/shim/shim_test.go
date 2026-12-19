@@ -30,11 +30,13 @@ func TestShouldRestart(t *testing.T) {
 	}
 	for _, tc := range cases {
 		c.Config.Restart, c.State.Restarts = tc.policy, tc.restarts
+		container.Save(c)
 		if got := shouldRestart(c, tc.code); got != tc.want {
 			t.Errorf("%q exit %d after %d restarts: %v", tc.policy, tc.code, tc.restarts, got)
 		}
 	}
 	c.Config.Restart = "always"
+	container.Save(c)
 	os.WriteFile(container.Dir(c.ID, "stopped"), nil, 0o644)
 	if shouldRestart(c, 1) {
 		t.Error("restarted a container that was stopped by the user")
@@ -112,7 +114,7 @@ func TestDevAndVolumes(t *testing.T) {
 		return
 	}
 	c, root := rootfsFixture(t)
-	if err := mountDev(root, false); err != nil {
+	if err := mountDev(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "dev/null"), []byte("discarded"), 0); err != nil {

@@ -41,10 +41,11 @@ type Image struct {
 	Config       Config
 	Layers       []string
 	Size         int64
-	RepoDigests  []string `json:",omitempty"`
-	Intermediate bool     `json:",omitempty"`
-	Author       string   `json:",omitempty"`
-	Comment      string   `json:",omitempty"`
+	RepoDigests  []string  `json:",omitempty"`
+	Intermediate bool      `json:",omitempty"`
+	Author       string    `json:",omitempty"`
+	Comment      string    `json:",omitempty"`
+	History      []History `json:",omitempty"`
 }
 
 func ShortID(id string) string {

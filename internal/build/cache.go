@@ -42,18 +42,13 @@ func cachePut(key, id string) error {
 	return home.WriteFile(cacheFile(key), []byte(id), 0o644)
 }
 
-type PruneResult struct {
-	Entries, Images int
+type Stale struct {
+	Entries []string
+	Images  []*image.Image
 }
 
-func PruneCache(keep time.Duration, inUse func(id string) bool) (PruneResult, error) {
-	var res PruneResult
-	unlock, err := home.Lock("store")
-	if err != nil {
-		return res, err
-	}
-	defer unlock()
-
+func StaleCache(keep time.Duration, inUse func(id string) bool) (Stale, error) {
+	var res Stale
 	cutoff := time.Now().Add(-keep)
 	kept := map[string]bool{}
 	paths, _ := filepath.Glob(home.Path("buildcache", "*", "*"))
@@ -68,6 +63,34 @@ func PruneCache(keep time.Duration, inUse func(id string) bool) (PruneResult, er
 			}
 			continue
 		}
+		res.Entries = append(res.Entries, p)
+	}
+	imgs, err := image.List()
+	if err != nil {
+		return res, err
+	}
+	for _, img := range imgs {
+		if !img.Intermediate || kept[img.ID] || inUse(img.ID) || (keep > 0 && img.Created.After(cutoff)) {
+			continue
+		}
+		res.Images = append(res.Images, img)
+	}
+	return res, nil
+}
+
+type PruneResult struct {
+	Entries, Images int
+}
+
+func PruneCache(keep time.Duration, inUse func(id string) bool) (PruneResult, error) {
+	var res PruneResult
+	unlock, err := home.Lock("store")
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	stale, err := StaleCache(keep, inUse)
+	for _, p := range stale.Entries {
 		if os.Remove(p) == nil {
 			res.Entries++
 		}
@@ -75,20 +98,10 @@ func PruneCache(keep time.Duration, inUse func(id string) bool) (PruneResult, er
 	if keep == 0 {
 		os.Remove(legacyCachePath())
 	}
-	imgs, err := image.List()
-	if err != nil {
-		return res, err
-	}
-	for _, img := range imgs {
-		if !img.Intermediate || kept[img.ID] || inUse(img.ID) {
-			continue
-		}
-		if keep > 0 && img.Created.After(cutoff) {
-			continue
-		}
+	for _, img := range stale.Images {
 		if image.Remove(img.ID) == nil {
 			res.Images++
 		}
 	}
-	return res, nil
+	return res, err
 }

@@ -46,7 +46,7 @@ services:
 		}
 	}
 
-	ok(t, "volume", "prune")
+	ok(t, "volume", "prune", "--force")
 	ls = ok(t, "volume", "ls")
 	names := map[string]bool{}
 	for _, line := range strings.Split(ls, "\n") {
@@ -65,7 +65,7 @@ services:
 		}
 	}
 
-	ok(t, "volume", "prune", "--all")
+	ok(t, "volume", "prune", "--all", "-f")
 	ls = ok(t, "volume", "ls")
 	for _, gone := range []string{"pruneproj_db", "kaiten-cache-var-cache-prune"} {
 		if strings.Contains(ls, gone) {

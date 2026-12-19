@@ -53,6 +53,9 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 	if err != nil {
 		return 126, err
 	}
+	if err := u.AddGroups(root, c.Config.GroupAdd); err != nil {
+		return 126, err
+	}
 	wd := o.WorkDir
 	if wd == "" {
 		wd = c.Config.WorkDir

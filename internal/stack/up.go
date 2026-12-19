@@ -24,6 +24,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
 func (s *Stack) Up(noCache bool) error {
@@ -82,7 +83,7 @@ func (s *Stack) Up(noCache bool) error {
 		if s.networked() {
 			podNet, podPorts = "", nil
 		}
-		if _, err := runtime.CreatePod(s.File.Name, podPorts, podNet); err != nil {
+		if _, err := runtime.CreatePod(s.File.Name, podPorts, podNet, s.wantsHostGateway()); err != nil {
 			row.Finish(progress.Failed, "failed")
 			board.Done(false, "could not create the pod for "+s.File.Name)
 			board.Stop()
@@ -93,7 +94,7 @@ func (s *Stack) Up(noCache bool) error {
 	} else if p, err := runtime.LoadPod(s.File.Name); err == nil && s.networked() {
 		runtime.StopPodNetwork(p)
 	} else if err == nil {
-		why, err := runtime.RepairPod(p, ports)
+		why, err := runtime.RepairPod(p, ports, s.wantsHostGateway())
 		if err != nil {
 			board.Add("pod", "").Finish(progress.Failed, "failed")
 			board.Done(false, "could not restart the network of "+s.File.Name)
@@ -376,7 +377,7 @@ func (s *Stack) Down(volumes bool) error {
 			runtime.Stop(c, time.Duration(c.Config.StopTimeout)*time.Second)
 			row.Status("removing")
 			runtime.KillAll(c)
-			err := runtime.Remove(container.Dir(c.ID))
+			err := trash.Put(container.Dir(c.ID))
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -413,7 +414,11 @@ func (s *Stack) Down(volumes bool) error {
 				row := board.Add("volume", "")
 				row.Info(strings.TrimPrefix(src, s.File.Name+"_"))
 				row.Start("removing")
-				runtime.Remove(filepath.Dir(container.VolumeDir(src)))
+				if err := trash.Put(filepath.Dir(container.VolumeDir(src))); err != nil {
+					row.Finish(progress.Failed, "failed")
+					failures = append(failures, fmt.Errorf("volume %s: %w", src, err))
+					continue
+				}
 				row.Finish(progress.Done, "removed")
 			}
 		}

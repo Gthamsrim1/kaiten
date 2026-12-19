@@ -27,7 +27,11 @@ func mountVolumes(rootfs string, mounts []container.Mount) error {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-			if err := mountInRoot("tmpfs", rootfs, target, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777"); err != nil {
+			data := "mode=1777"
+			if m.Size > 0 {
+				data += ",size=" + strconv.FormatInt(m.Size, 10)
+			}
+			if err := mountInRoot("tmpfs", rootfs, target, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, data); err != nil {
 				return fmt.Errorf("tmpfs %s: %w", m.Target, err)
 			}
 			continue

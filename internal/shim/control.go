@@ -89,10 +89,10 @@ func (w *termWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *terminal) stdin(cmd *exec.Cmd) error {
+func (t *terminal) stdin(cmd *exec.Cmd) (io.Writer, error) {
 	pw, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	go func() {
 		io.Copy(pw, os.Stdin)
@@ -100,5 +100,5 @@ func (t *terminal) stdin(cmd *exec.Cmd) error {
 			pw.Close()
 		}
 	}()
-	return nil
+	return pw, nil
 }

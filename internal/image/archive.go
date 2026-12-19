@@ -132,6 +132,7 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		RootFS       struct {
 			DiffIDs []string `json:"diff_ids"`
 		} `json:"rootfs"`
+		History []History `json:"history"`
 	}
 	configs := map[string]*config{}
 	diffOf := map[string]string{}
@@ -216,6 +217,12 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		img, err := FromLayers(digests, size, cfg.Architecture, cfg.Config)
 		if err != nil {
 			return nil, err
+		}
+		if len(img.History) == 0 && len(cfg.History) > 0 {
+			img.History = cfg.History
+			if err := Save(img); err != nil {
+				return nil, err
+			}
 		}
 		for _, t := range m.RepoTags {
 			if err := Tag(t, img.ID); err != nil {

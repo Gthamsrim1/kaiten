@@ -55,7 +55,7 @@ services:
       db: {condition: service_healthy}
     restart: unless-stopped
     cpus: 1.5
-    cap_add: [NET_ADMIN]
+    isolation: default
     networks: [back]
   debug:
     image: busybox
@@ -133,7 +133,7 @@ func TestLoadCompose(t *testing.T) {
 		t.Errorf("order %v", order)
 	}
 
-	warnings := []string{"secrets is not supported and is ignored", "service api: cap_add is not supported and is ignored"}
+	warnings := []string{"service api: isolation is not supported and is ignored"}
 	if !reflect.DeepEqual(f.Warnings, warnings) {
 		t.Errorf("warnings %q", f.Warnings)
 	}

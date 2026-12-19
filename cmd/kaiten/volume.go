@@ -15,11 +15,12 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/trash"
 )
 
 func cmdVolume(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: kaiten volume create|ls|rm|inspect|prune")
+		fatalf("usage: kaiten volume create|ls|rm|inspect|prune|snapshot|snapshots|restore")
 	}
 	switch args[0] {
 	case "create":
@@ -59,15 +60,24 @@ func cmdVolume(args []string) {
 		for _, n := range newCommand("volume rm", "NAME...").parse(args[1:]) {
 			removeVolume(n)
 		}
+		undoHint()
+	case "snapshot":
+		volumeSnapshot(args[1:])
+	case "snapshots":
+		volumeSnapshots(args[1:])
+	case "restore":
+		volumeRestore(args[1:])
 	case "prune":
 		cmd := newCommand("volume prune", "[OPTIONS]")
 		all := cmd.bool("a,all", "also remove volumes of projects and build caches, and volumes made by older kaiten")
-		cmd.parse(args[1:])
+		p := newPruning(cmd.pruneFlags())
+		cmd.parsePrune(args[1:])
 		for _, n := range volumes() {
-			if len(volumeUsers(n)) == 0 && (*all || prunable(n)) {
-				removeVolume(n)
+			if *all || prunable(n) {
+				p.addVolume(n)
 			}
 		}
+		p.run()
 	default:
 		fatalf("unknown volume command %q", args[0])
 	}
@@ -76,6 +86,11 @@ func cmdVolume(args []string) {
 func prunable(name string) bool {
 	v, err := container.ReadVolume(name)
 	return err == nil && !v.Owned()
+}
+
+func isCacheMount(name string) bool {
+	v, err := container.ReadVolume(name)
+	return err == nil && v.Labels[container.LabelCache] != ""
 }
 
 func owner(name string) string {
@@ -120,7 +135,11 @@ func removeVolume(n string) {
 	if users := volumeUsers(n); len(users) > 0 {
 		fatalf("volume %s is in use by container %s", n, users[0])
 	}
-	if err := runtime.Remove(home.Path("volumes", n)); err != nil {
+	remove := trash.Put
+	if isCacheMount(n) {
+		remove = runtime.Remove
+	}
+	if err := remove(home.Path("volumes", n)); err != nil {
 		fatal(err)
 	}
 	fmt.Println(n)

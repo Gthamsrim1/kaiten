@@ -89,7 +89,10 @@ func mountRootfs(c *container.Container, full bool) (string, error) {
 
 var hostDevices = []string{"null", "zero", "full", "random", "urandom", "tty"}
 
-func mountDev(rootfs string, full bool) error {
+func mountDev(rootfs string, full bool, shm int64) error {
+	if shm <= 0 {
+		shm = 64 << 20
+	}
 	dev := filepath.Join(rootfs, "dev")
 	if err := os.MkdirAll(dev, 0o755); err != nil {
 		return err
@@ -113,7 +116,7 @@ func mountDev(rootfs string, full bool) error {
 	}
 	for _, m := range []struct{ dir, fs, opts string }{
 		{"pts", "devpts", ptsOpts},
-		{"shm", "tmpfs", "mode=1777,size=65536k"},
+		{"shm", "tmpfs", fmt.Sprintf("mode=1777,size=%d", shm)},
 	} {
 		p := filepath.Join(dev, m.dir)
 		os.MkdirAll(p, 0o755)
