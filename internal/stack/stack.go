@@ -55,6 +55,9 @@ func (s *Stack) Containers() map[string]*container.Container {
 }
 
 func (s *Stack) config(name string, svc *project.Service, img *image.Image, network string) (container.Config, error) {
+	if err := container.CheckRestart(svc.Restart); err != nil {
+		return container.Config{}, err
+	}
 	ic := img.Config
 	cfg := container.Config{
 		Image: svc.Image, ImageID: img.ID, WorkDir: ic.WorkingDir, User: ic.User,

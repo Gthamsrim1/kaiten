@@ -14,7 +14,7 @@ import (
 
 var (
 	maskedPaths = []string{
-		"/proc/asound", "/proc/acpi", "/proc/kcore", "/proc/keys", "/proc/latency_stats",
+		"/proc/asound", "/proc/acpi", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats",
 		"/proc/timer_list", "/proc/timer_stats", "/proc/sched_debug", "/proc/scsi",
 		"/sys/firmware", "/sys/devices/virtual/powercap",
 	}
@@ -34,6 +34,9 @@ func mountKernelFS(rootfs string, ownNet, privileged bool) error {
 	if !ownNet || unix.Mount("sysfs", sys, "sysfs", sysFlags, "") != nil {
 		if err := unix.Mount("/sys", sys, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return fmt.Errorf("mount /sys: %w", err)
+		}
+		if !privileged {
+			unix.MountSetattr(unix.AT_FDCWD, sys, unix.AT_RECURSIVE, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY})
 		}
 	}
 	unix.Mount("cgroup2", filepath.Join(sys, "fs/cgroup"), "cgroup2", sysFlags, "")

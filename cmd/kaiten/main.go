@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/pid1"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
@@ -93,6 +94,7 @@ func main() {
 		}
 		return
 	}
+	home.Protect()
 	dispatch(commands, os.Args[1:])
 }
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -115,9 +116,7 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		if o.Output != nil {
 			cmd.Stdout, cmd.Stderr = o.Output, o.Output
 		}
-		if o.Timeout > 0 {
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 
 	cgroup, _ := CgroupDir(c)
@@ -128,6 +127,16 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 		return 126, err
 	}
 	specR.Close()
+	if cmd.Stdout == os.Stdout && !o.Tty {
+		sigs := make(chan os.Signal, 4)
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+		defer signal.Stop(sigs)
+		go func() {
+			for s := range sigs {
+				syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
+			}
+		}()
+	}
 	var timedOut atomic.Bool
 	if o.Timeout > 0 && !o.Detach {
 		timer := time.AfterFunc(o.Timeout, func() {
@@ -169,6 +178,9 @@ func Exec(c *container.Container, o ExecOptions) (int, error) {
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), nil
+		}
 		return exit.ExitCode(), nil
 	}
 	return 0, err

@@ -7,6 +7,7 @@ package container
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -103,6 +104,25 @@ func mountOptions(spec, opts string) (readOnly bool, err error) {
 		}
 	}
 	return readOnly, nil
+}
+
+func CheckRestart(policy string) error {
+	name, limit, limited := strings.Cut(policy, ":")
+	switch {
+	case !limited && (name == "" || name == "no" || name == "always" || name == "unless-stopped" || name == "on-failure"):
+		return nil
+	case limited && name == "on-failure":
+		if n, err := strconv.Atoi(limit); err == nil && n >= 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid restart policy %q (want no, always, unless-stopped or on-failure[:N])", policy)
+}
+
+func (c Config) RestartsAtBoot() bool { return c.Restart == "always" || c.Restart == "unless-stopped" }
+
+func (c Config) WantsHostGateway() bool {
+	return slices.ContainsFunc(c.ExtraHosts, func(h string) bool { return strings.HasSuffix(h, ":host-gateway") })
 }
 
 func (c Config) OwnNetwork() bool {

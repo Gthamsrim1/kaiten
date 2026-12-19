@@ -134,6 +134,9 @@ func pullWith(name string, rep Reporter, lazy bool) (img *image.Image, digest st
 		return nil, "", false, err
 	}
 	defer unlock()
+	if _, err := readSources(); err != nil {
+		return nil, "", false, err
+	}
 	for _, cand := range candidates(name) {
 		ref, perr := image.ParseRef(cand)
 		if perr != nil {
@@ -191,6 +194,11 @@ func (c *Client) fetchImage(m *Manifest, rep Reporter) (*image.Image, error) {
 	var cfg ociConfig
 	if err := json.Unmarshal(cfgBlob, &cfg); err != nil {
 		return nil, fmt.Errorf("image config: %w", err)
+	}
+	for _, d := range cfg.RootFS.DiffIDs {
+		if err := image.CheckDigest(d); err != nil {
+			return nil, fmt.Errorf("image config: diff_ids: %w", err)
+		}
 	}
 
 	st, err := image.Objects()

@@ -5,6 +5,7 @@
 package cas
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"os"
@@ -40,6 +41,18 @@ func (s *Store) RememberFile(digest string, refs []store.ChunkRef) error {
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+func (s *Store) VerifyFile(digest string, refs []store.ChunkRef) bool {
+	h := sha256.New()
+	for _, r := range refs {
+		data, err := s.Get(r.Hash, r.Length)
+		if err != nil {
+			return false
+		}
+		h.Write(data)
+	}
+	return digest == "sha256:"+hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Store) File(digest string) ([]store.ChunkRef, bool) {

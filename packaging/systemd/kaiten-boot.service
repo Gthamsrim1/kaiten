@@ -1,11 +1,10 @@
 [Unit]
 Description=Start kaiten containers that restart always or unless stopped
-Wants=network-online.target
-After=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+KillMode=process
 ExecStart=/usr/bin/kaiten system boot
 
 [Install]

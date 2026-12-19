@@ -37,7 +37,7 @@ func LoadPod(name string) (*Pod, error) {
 	if err := home.ReadJSON(podPath(name), &p); err != nil {
 		return nil, fmt.Errorf("pod %s: %w", name, err)
 	}
-	if !container.Alive(p.Pid, PodCommand) {
+	if !container.Alive(p.Pid, PodCommand+"\x00"+name+"\x00") {
 		os.Remove(podPath(name))
 		return nil, fmt.Errorf("pod %s is not running", name)
 	}
@@ -64,7 +64,7 @@ func CreatePod(name string, ports []container.Port, network string) (*Pod, error
 
 	if network == "pasta" {
 		os.MkdirAll(home.Path("pods"), 0o755)
-		if err := StartPasta(p.Pid, ports, true, pastaPidPath(name)); err != nil {
+		if err := StartPasta(p.Pid, ports, true, false, pastaPidPath(name)); err != nil {
 			syscall.Kill(p.Pid, syscall.SIGKILL)
 			return nil, err
 		}
@@ -134,7 +134,7 @@ func RepairPod(p *Pod, ports []container.Port) (string, error) {
 		return "", nil
 	}
 	stopPasta(p.Name)
-	if err := StartPasta(p.Pid, ports, true, pastaPidPath(p.Name)); err != nil {
+	if err := StartPasta(p.Pid, ports, true, false, pastaPidPath(p.Name)); err != nil {
 		return "", err
 	}
 	p.Ports = ports

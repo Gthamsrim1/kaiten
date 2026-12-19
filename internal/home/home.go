@@ -23,6 +23,15 @@ func Dir() string {
 	return filepath.Join(h, ".local", "share", "kaiten")
 }
 
+func Protect() {
+	info, err := os.Stat(Dir())
+	if err != nil {
+		os.MkdirAll(Dir(), 0o700)
+	} else if info.Mode().Perm()&0o077 != 0 {
+		os.Chmod(Dir(), 0o700)
+	}
+}
+
 func Path(parts ...string) string {
 	return filepath.Join(append([]string{Dir()}, parts...)...)
 }

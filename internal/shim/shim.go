@@ -107,6 +107,8 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 	}
 	fitMemoryLimit()
 	os.Remove(container.Dir(c.ID, "stopped"))
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
 
 	for {
 		code, err := runOnce(c, rootfs, attached, notify)
@@ -129,8 +131,13 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 			return code, nil
 		}
 		c.State.Restarts++
-		time.Sleep(time.Duration(min(c.State.Restarts, 10)) * 500 * time.Millisecond)
-		if stoppedByUser(c) {
+		terminated := false
+		select {
+		case <-term:
+			terminated = true
+		case <-time.After(time.Duration(min(c.State.Restarts, 10)) * 500 * time.Millisecond):
+		}
+		if terminated || stoppedByUser(c) {
 			c.State.Status = container.Exited
 			container.SaveState(c.ID, c.State)
 			if c.Config.AutoRemove {
@@ -191,7 +198,7 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	if c.Config.Network == "pasta" {
 		pidFile := container.Dir(c.ID, "pasta.pid")
 		defer runtime.StopPasta(pidFile)
-		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false, pidFile); err != nil {
+		if err := runtime.StartPasta(cmd.Process.Pid, c.Config.Ports, false, c.Config.WantsHostGateway(), pidFile); err != nil {
 			cmd.Process.Kill()
 			cmd.Wait()
 			return 0, err

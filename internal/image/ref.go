@@ -86,7 +86,7 @@ func (r Ref) Name() string {
 
 func (r Ref) String() string { return r.Name() }
 
-func onLoopback(source string) bool {
+func OnLoopback(source string) bool {
 	host, _, _ := strings.Cut(source, "/")
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h

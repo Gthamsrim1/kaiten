@@ -156,6 +156,7 @@ func LayerByDiffID(diffID string) (string, bool) {
 func RememberBlob(digest string, t *Tarball, source string) {
 	rememberBlob(digest, Blob{DiffID: t.DiffID, Digest: t.Digest, Size: t.Size, Source: source,
 		MediaType: t.MediaType, Annotations: t.Annotations})
+	RememberDiffID(t.DiffID, digest)
 	if t.Digest != digest && !HasLayer(t.Digest) {
 		os.Link(LayerPath(digest), LayerPath(t.Digest))
 	}
@@ -171,7 +172,6 @@ func RememberPulled(digest, diffID string, size int64, source, mediaType string)
 func rememberBlob(digest string, b Blob) {
 	os.MkdirAll(home.Path("layers", "blobs"), 0o755)
 	home.WriteJSON(indexPath("blobs", digest), b)
-	RememberDiffID(b.DiffID, digest)
 }
 
 func PushedBlob(digest string) (Blob, bool) {

@@ -6,7 +6,9 @@ package registry
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/home"
@@ -67,10 +69,18 @@ func SaveCredentials(registry, user, pass string) (string, error) {
 	entry := f.Auths[registry]
 	entry.Auth = base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 	f.Auths[registry] = entry
-	if err := home.WriteJSON(authPath(), f); err != nil {
-		return "", err
+	return authPath(), f.save()
+}
+
+func (f authFile) save() error {
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
 	}
-	return authPath(), os.Chmod(authPath(), 0o600)
+	if err := os.MkdirAll(filepath.Dir(authPath()), 0o700); err != nil {
+		return err
+	}
+	return home.WriteFile(authPath(), data, 0o600)
 }
 
 func RemoveCredentials(registry string) error {
@@ -85,7 +95,7 @@ func RemoveCredentials(registry string) error {
 		return err
 	}
 	delete(f.Auths, registry)
-	return home.WriteJSON(authPath(), f)
+	return f.save()
 }
 
 func authPath() string { return home.Path("auth.json") }

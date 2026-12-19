@@ -7,6 +7,7 @@ package image
 import (
 	"archive/tar"
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,11 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		if err := json.Unmarshal(small[m.Config], &cfg); err != nil {
 			return nil, fmt.Errorf("config %s: %w", m.Config, err)
 		}
+		for _, d := range cfg.RootFS.DiffIDs {
+			if err := CheckDigest(d); err != nil {
+				return nil, fmt.Errorf("config %s: diff_ids: %w", m.Config, err)
+			}
+		}
 		configs[m.Config] = &cfg
 		for i, l := range m.Layers {
 			if i < len(cfg.RootFS.DiffIDs) {
@@ -166,9 +172,17 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		if err != nil {
 			return err
 		}
-		entries, err := layer.FromTar(plain, st)
+		h := sha256.New()
+		content := io.TeeReader(plain, h)
+		entries, err := layer.FromTar(content, st)
+		if err == nil {
+			_, err = io.Copy(io.Discard, content)
+		}
 		if err != nil {
 			return err
+		}
+		if got := sum(h); got != diffOf[name] {
+			return fmt.Errorf("layer %s has diff ID %s, the image config says %s", name, got, diffOf[name])
 		}
 		d, err := SaveLayer(entries)
 		stored[name], sizes[name] = d, layer.Size(entries)

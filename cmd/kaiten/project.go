@@ -132,6 +132,9 @@ func cmdUp(args []string) {
 	if err := s.Up(*noCache); err != nil {
 		fatal(err)
 	}
+	for _, c := range s.Containers() {
+		hintBoot(c.Config)
+	}
 	if *detach {
 		return
 	}

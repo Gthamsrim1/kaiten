@@ -23,6 +23,8 @@ import (
 
 const releases = "https://github.com/Gthamsrim1/kaiten/releases"
 
+var maxDownload = 256 << 20
+
 func cmdSelfUpdate(args []string) {
 	cmd := newCommand("self-update", "[--version vX.Y.Z]")
 	want := cmd.string("version", "", "install this release instead of the newest")
@@ -43,6 +45,9 @@ func cmdSelfUpdate(args []string) {
 		if tag, err = latestTag(); err != nil {
 			fatal(err)
 		}
+	}
+	if *want == "" && older(tag, version) {
+		fatalf("the newest release %s is older than this kaiten %s; not installing it (pass --version %s to downgrade)", tag, version, tag)
 	}
 	if strings.TrimPrefix(tag, "v") == version {
 		fmt.Println(good("●"), "kaiten", version, "is up to date")
@@ -66,19 +71,7 @@ func cmdSelfUpdate(args []string) {
 		fatalf("%s from %s: %v; not installing it", asset, tag, err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(self), ".kaiten-update-")
-	if err != nil {
-		fatalf("cannot write to %s (%v); run it with sudo or reinstall", filepath.Dir(self), err)
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(bin); err == nil {
-		err = tmp.Sync()
-	}
-	tmp.Close()
-	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
-		fatal(err)
-	}
-	if err := os.Rename(tmp.Name(), self); err != nil {
+	if err := replaceBinary(self, bin, tag); err != nil {
 		fatal(err)
 	}
 	fmt.Println(good("●"), "kaiten", version, "→", strings.TrimPrefix(tag, "v"), dimmed("("+self+")"))
@@ -112,7 +105,11 @@ func download(url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxDownload)+1))
+	if err == nil && len(data) > maxDownload {
+		return nil, fmt.Errorf("%s: larger than %d MB", url, maxDownload>>20)
+	}
+	return data, err
 }
 
 func hasSum(list []byte, name, sum string) bool {

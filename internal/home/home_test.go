@@ -113,3 +113,15 @@ func TestWriteFileConcurrent(t *testing.T) {
 		t.Error("wrote into a missing directory")
 	}
 }
+
+func TestProtect(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "data")
+	t.Setenv("KAITEN_ROOT", root)
+	for _, prepare := range []func(){func() {}, func() { os.Chmod(root, 0o755) }} {
+		prepare()
+		Protect()
+		if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("data root: %v %v", info, err)
+		}
+	}
+}

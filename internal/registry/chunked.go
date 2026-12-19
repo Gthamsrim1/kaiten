@@ -82,6 +82,9 @@ func chunkedFiles(entries []layer.TOCEntry) ([]chunkedFile, error) {
 		if e.Type != "reg" || e.Size == 0 {
 			continue
 		}
+		if err := image.CheckDigest(e.Digest); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name, err)
+		}
 		f := chunkedFile{name: layer.Clean(e.Name), digest: e.Digest, size: e.Size, parts: parts[layer.Clean(e.Name)]}
 		f.start, f.end = layer.Extent(f.parts)
 		out = append(out, f)

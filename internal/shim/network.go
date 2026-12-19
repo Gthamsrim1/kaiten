@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/fsutil"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
 
@@ -43,16 +44,20 @@ func writeEtcFiles(c *container.Container, rootfs string) error {
 		"hostname":    c.Config.Hostname + "\n",
 		"resolv.conf": resolvConf(c, "/etc/resolv.conf"),
 	}
+	etc, err := fsutil.SecureJoin(rootfs, "etc")
+	if err != nil {
+		return err
+	}
 	for name, content := range files {
 		src := container.Dir(c.ID, name)
 		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
 			return err
 		}
-		target := filepath.Join(rootfs, "etc", name)
+		target := filepath.Join(etc, name)
 		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			os.Remove(target)
 		}
-		if err := bind(src, target, false); err != nil && !c.Config.ReadOnly {
+		if err := bind(src, rootfs, target, false); err != nil && !c.Config.ReadOnly {
 			return fmt.Errorf("/etc/%s: %w", name, err)
 		}
 	}

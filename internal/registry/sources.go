@@ -24,19 +24,23 @@ type sourcesConfig struct {
 	Verify  map[string]string   `json:"verify"`
 }
 
-func readSources() sourcesConfig {
+func readSources() (sourcesConfig, error) {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		dir = filepath.Join(os.Getenv("HOME"), ".config")
 	}
 	var cfg sourcesConfig
-	home.ReadJSON(filepath.Join(dir, "kaiten", "registries.json"), &cfg)
-	return cfg
+	file := filepath.Join(dir, "kaiten", "registries.json")
+	if err := home.ReadJSON(file, &cfg); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return cfg, fmt.Errorf("%s: %w", file, err)
+	}
+	return cfg, nil
 }
 
 func candidates(name string) []string {
 	first, _, found := strings.Cut(name, "/")
-	search := readSources().Search
+	cfg, _ := readSources()
+	search := cfg.Search
 	if (found && (strings.ContainsAny(first, ".:") || first == "localhost")) || len(search) == 0 {
 		return []string{name}
 	}
@@ -49,7 +53,8 @@ func candidates(name string) []string {
 
 func clients(ref image.Ref) []*Client {
 	var out []*Client
-	for _, m := range readSources().Mirrors[ref.Registry] {
+	cfg, _ := readSources()
+	for _, m := range cfg.Mirrors[ref.Registry] {
 		c := New(ref, false)
 		c.scheme = "https"
 		if rest, ok := strings.CutPrefix(m, "http://"); ok {

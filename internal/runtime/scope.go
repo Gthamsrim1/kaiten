@@ -19,7 +19,8 @@ import (
 
 func joinScope(c *container.Container, pid int) error {
 	unit := "kaiten-" + c.ShortID() + ".scope"
-	out, err := startScope(unit, pid, "Delegate", "b", "true")
+	stopUSec := strconv.Itoa((max(c.Config.StopTimeout, 0) + 5) * 1e6)
+	out, err := startScope(unit, pid, "Delegate", "b", "true", "TimeoutStopUSec", "t", stopUSec)
 	if err == nil {
 		err = waitForCgroup(pid, unit)
 	}

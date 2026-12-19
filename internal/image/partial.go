@@ -81,6 +81,7 @@ func CompleteLayer(digest string, entries []layer.Entry, p Pending) error {
 		return err
 	}
 	RememberPulled(digest, p.DiffID, p.Size, p.Source, p.MediaType)
+	RememberDiffID(p.DiffID, digest)
 	DropPartial(digest)
 	return nil
 }
@@ -108,7 +109,7 @@ func CompleteBeforeJoin(id string, routed bool) error {
 		return nil
 	}
 	for _, d := range PartialLayers(img) {
-		if p, err := LoadPending(d); !routed || err == nil && onLoopback(p.Source) {
+		if p, err := LoadPending(d); !routed || err == nil && OnLoopback(p.Source) {
 			if err := FinishLayer(d); err != nil {
 				return err
 			}

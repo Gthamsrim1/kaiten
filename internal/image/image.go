@@ -5,6 +5,9 @@
 package image
 
 import (
+	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -53,5 +56,14 @@ func ShortID(id string) string {
 }
 
 func hexOf(digest string) string {
-	return strings.TrimPrefix(digest, "sha256:")
+	return filepath.Base(strings.TrimPrefix(digest, "sha256:"))
+}
+
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func CheckDigest(digest string) error {
+	if !digestPattern.MatchString(digest) {
+		return fmt.Errorf("invalid digest %q", digest)
+	}
+	return nil
 }

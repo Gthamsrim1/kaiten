@@ -151,6 +151,7 @@ func (f *runFlags) create(args []string) *container.Container {
 	if err != nil {
 		fatal(err)
 	}
+	hintBoot(cfg)
 	return c
 }
 
@@ -182,6 +183,9 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 	}
 	if *f.stopSignal != "" {
 		cfg.StopSignal = *f.stopSignal
+	}
+	if err := container.CheckRestart(*f.restart); err != nil {
+		return cfg, err
 	}
 	if *f.restart != "no" && *f.rm {
 		return cfg, errors.New("--restart and --rm cannot be combined")

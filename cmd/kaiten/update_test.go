@@ -7,7 +7,12 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +50,51 @@ func TestVerifyReleaseRefusesUnsignedOrTampered(t *testing.T) {
 	}
 	if err := verifyRelease(bin, forged, nil, "kaiten-linux-amd64"); err == nil {
 		t.Fatal("an unsigned SHA256SUMS was accepted")
+	}
+}
+
+func TestOlder(t *testing.T) {
+	for _, c := range []struct {
+		tag, than string
+		want      bool
+	}{{"v0.6.9", "0.7.0", true}, {"v0.7.0", "0.7.0", false}, {"v0.10.0", "0.9.9", false}, {"v1.0.0", "0.7.0", false}, {"v0.7.0", "0.7.1", true}} {
+		if got := older(c.tag, c.than); got != c.want {
+			t.Errorf("older(%s, %s) = %v", c.tag, c.than, got)
+		}
+	}
+}
+
+func TestReplaceBinaryChecksTheVersion(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "kaiten")
+	write(t, self, "old")
+	release := []byte("#!/bin/sh\necho kaiten 0.8.0\n")
+	if err := replaceBinary(self, release, "v0.9.0"); err == nil || !strings.Contains(err.Error(), "0.8.0") {
+		t.Errorf("installed a 0.8.0 binary published as v0.9.0: %v", err)
+	}
+	if b, _ := os.ReadFile(self); string(b) != "old" {
+		t.Errorf("rejected update replaced the binary: %q", b)
+	}
+	if err := replaceBinary(self, release, "v0.8.0"); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(self); string(b) != string(release) {
+		t.Errorf("update not installed: %q", b)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("temporary downloads left behind: %v", left)
+	}
+}
+
+func TestDownloadIsBounded(t *testing.T) {
+	defer func(n int) { maxDownload = n }(maxDownload)
+	maxDownload = 8
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.URL.Path[1:]) }))
+	defer srv.Close()
+	if b, err := download(srv.URL + "/12345678"); err != nil || string(b) != "12345678" {
+		t.Errorf("download at the limit: %q %v", b, err)
+	}
+	if _, err := download(srv.URL + "/123456789"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("download over the limit: %v", err)
 	}
 }

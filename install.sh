@@ -55,6 +55,7 @@ asroot() {
 BIN=$PREFIX/kaiten
 if [ "$UNINSTALL" = 1 ]; then
 	step "removing $BIN"
+	[ -x "$BIN" ] && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/kaiten-boot.service" ] && { "$BIN" system boot --disable || true; }
 	if [ -w "$PREFIX" ]; then rm -f "$BIN"; else asroot rm -f "$BIN"; fi
 	[ -f /etc/apparmor.d/kaiten ] && asroot sh -c 'apparmor_parser -R /etc/apparmor.d/kaiten; rm -f /etc/apparmor.d/kaiten' || true
 	echo "Images and containers are kept in ${XDG_DATA_HOME:-$HOME/.local/share}/kaiten; delete that directory to remove them."
@@ -155,7 +156,7 @@ profile kaiten $BIN flags=(unconfined) {
   userns,
   include if exists <local/kaiten>
 }"
-	asroot sh -c "printf '%s\n' '$profile' > /etc/apparmor.d/kaiten && apparmor_parser -r /etc/apparmor.d/kaiten" &&
+	asroot sh -c 'printf "%s\n" "$1" > /etc/apparmor.d/kaiten && apparmor_parser -r /etc/apparmor.d/kaiten' sh "$profile" &&
 		ok "AppArmor profile /etc/apparmor.d/kaiten"
 fi
 if [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo 1)" = 0 ]; then
@@ -168,9 +169,10 @@ fi
 if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
 	ok "systemd user session (for --memory, --cpus, --pids-limit, pause and stats)"
 else
-	warn "no systemd user session: resource limits, pause and stats will not work"
+	warn "no systemd user session: resource limits, pause, stats and starting containers at boot will not work"
 fi
 
 step "done"
 "$BIN" doctor 2>/dev/null || "$BIN" info 2>/dev/null || true
 echo "Try: ${B}kaiten run --rm alpine echo hello${N}"
+echo "To start containers with --restart always or unless-stopped at boot: ${B}kaiten system boot --enable${N}"

@@ -305,8 +305,12 @@ func TestPruneDropsLayerRecordsOfRemovedImages(t *testing.T) {
 		paths, _ := filepath.Glob(filepath.Join(os.Getenv("KAITEN_ROOT"), "layers", kind, "*"))
 		return len(paths)
 	}
-	if records("blobs") != 2 || records("by-diff") != 2 {
+	if records("blobs") != 2 || records("by-diff") != 0 {
 		t.Fatalf("after two pulls: %d blob and %d diff records", records("blobs"), records("by-diff"))
+	}
+	for _, img := range []*image.Image{keep, drop} {
+		b, _ := image.PushedBlob(img.Layers[0])
+		image.RememberDiffID(b.DiffID, img.Layers[0])
 	}
 
 	image.Untag(f.host() + "/team/drop:drop")

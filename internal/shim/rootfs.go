@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/fsutil"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 	"github.com/Gthamsrim1/kaiten/internal/lazy"
@@ -135,24 +136,12 @@ func mountDev(rootfs string, full bool) error {
 
 func mountDevices(rootfs string, devices []container.Device) error {
 	for _, d := range devices {
-		info, err := os.Stat(d.Host)
-		if err != nil {
-			return fmt.Errorf("device %s: %w", d.Host, err)
-		}
-		target := filepath.Join(rootfs, filepath.Clean("/"+d.Path))
-		if info.IsDir() {
-			err = os.MkdirAll(target, 0o755)
-		} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = os.WriteFile(target, nil, 0o666)
+		target, err := fsutil.SecureJoin(rootfs, d.Path)
+		if err == nil {
+			err = bind(d.Host, rootfs, target, d.ReadOnly)
 		}
 		if err != nil {
-			return fmt.Errorf("device %s: %w", d.Path, err)
-		}
-		if err := unix.Mount(d.Host, target, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return fmt.Errorf("device %s: %w", d.Host, err)
-		}
-		if d.ReadOnly {
-			unix.Mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, "")
 		}
 	}
 	return nil

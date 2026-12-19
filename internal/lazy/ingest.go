@@ -7,6 +7,8 @@ package lazy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -64,11 +66,12 @@ func (r *Reader) store(st *cas.Store, f *file) ([]store.ChunkRef, error) {
 	if f.cas != nil {
 		return f.cas.refs, nil
 	}
-	refs, n, err := layer.StoreChunks(bufio.NewReaderSize(io.NewSectionReader(f.fd, 0, f.size), 1<<20), st)
+	h := sha256.New()
+	refs, n, err := layer.StoreChunks(io.TeeReader(bufio.NewReaderSize(io.NewSectionReader(f.fd, 0, f.size), 1<<20), h), st)
 	if err == nil && n != f.size {
 		err = fmt.Errorf("staged %d of %d bytes", n, f.size)
 	}
-	if err == nil {
+	if err == nil && f.digest == "sha256:"+hex.EncodeToString(h.Sum(nil)) {
 		st.RememberFile(f.digest, refs)
 	}
 	return refs, err
