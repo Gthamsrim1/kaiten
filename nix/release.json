@@ -1,7 +1,7 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "sha256": {
-    "amd64": "62feb82983d2e61972265d3452d0bddecbcc3d9280f204233c93d0a7834e0ac4",
-    "arm64": "a22beddd774646f86db0aba1a6d94330a9524fa522c7358f42b56b9ad2a1ee32"
+    "amd64": "87f5d7dd926e03845654d4dca085790415a170eb94a6d038de6ce4afe9edeaa7",
+    "arm64": "316cb8074c80e6fa4b4769c3611fae46c25072f0a0f2194e4f03feb940749934"
   }
 }
