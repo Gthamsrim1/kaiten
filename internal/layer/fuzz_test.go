@@ -39,7 +39,7 @@ func FuzzFromTar(f *testing.F) {
 		tw.Close()
 
 		st, _ := cas.Open(t.TempDir())
-		entries, err := FromTar(&buf, st)
+		entries, err := FromTar(&buf, st, testBudget())
 		if err != nil {
 			return
 		}

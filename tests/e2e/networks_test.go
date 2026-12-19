@@ -99,3 +99,89 @@ func TestNetworkCreate(t *testing.T) {
 		t.Error("created a network with a reserved name")
 	}
 }
+
+func TestNetworkConnect(t *testing.T) {
+	setup(t)
+	if _, err := exec.LookPath("pasta"); err != nil {
+		t.Skip("needs pasta")
+	}
+	defer k(t, "", "network", "prune", "-f")
+	defer k(t, "", "rm", "-f", "c1", "c2", "c3", "c4")
+	ok(t, "network", "create", "left")
+	ok(t, "network", "create", "right")
+	serve := []string{image, "sh", "-c", "while true; do nc -l -p 80 -e echo from-$0; done"}
+	run := func(name string, args ...string) {
+		ok(t, append(append(append([]string{"run", "-d", "--init", "--name", name}, args...), serve...), name)...)
+	}
+	run("c1", "--network", "left")
+	run("c2", "--network", "right")
+	run("c3")
+	reach := func(from, to string) bool {
+		return strings.Contains(k(t, "", "exec", from, "sh", "-c", "nc -w1 "+to+" 80 </dev/null").out, "from-")
+	}
+	lookup := func(from, name string) string { return k(t, "", "exec", from, "nslookup", name+".").out }
+	if strings.Contains(lookup("c1", "c2"), "10.90.1.") || reach("c1", "10.90.1.2") {
+		t.Error("c1 sees c2 before it is connected")
+	}
+
+	ok(t, "network", "connect", "left", "c2")
+	eventually(t, "c1 to reach c2 by name", func() bool { return reach("c1", "c2") })
+	eventually(t, "c2 to reach c1 by name", func() bool { return reach("c2", "c1") })
+	if out := lookup("c1", "c2"); !strings.Contains(out, "10.90.0.1") || !strings.Contains(out, "10.90.0.3") {
+		t.Errorf("DNS from c1: %s", out)
+	}
+	if r := k(t, "", "network", "connect", "left", "c2"); r.code == 0 {
+		t.Error("connected twice")
+	}
+	ok(t, "restart", "c2")
+	eventually(t, "c1 to reach c2 after a restart", func() bool { return reach("c1", "c2") })
+
+	ok(t, "network", "disconnect", "right", "c2")
+	if out := lookup("c2", "c1"); !strings.Contains(out, "10.90.0.2") {
+		t.Errorf("c2 lost its name server with its first network: %s", out)
+	}
+	ok(t, "network", "disconnect", "left", "c2")
+	if reach("c1", "10.90.0.3") || strings.Contains(lookup("c1", "c2"), "10.90.0.3") {
+		t.Error("c1 still sees c2 after it was disconnected")
+	}
+	if r := k(t, "", "network", "disconnect", "left", "c2"); r.code == 0 {
+		t.Error("disconnected twice")
+	}
+
+	if r := k(t, "", "network", "connect", "left", "c3"); r.code == 0 || !strings.Contains(r.err, "stop it first") {
+		t.Errorf("connect a running container of its own: %d %s", r.code, r.err)
+	}
+	ok(t, "stop", "-t", "0", "c3")
+	ok(t, "network", "connect", "left", "c3")
+	ok(t, "start", "c3")
+	eventually(t, "c1 to reach c3", func() bool { return reach("c1", "c3") })
+	ok(t, "rename", "c3", "c4")
+	if out := lookup("c1", "c4"); !strings.Contains(out, "10.90.0.") || strings.Contains(out, "NXDOMAIN") {
+		t.Errorf("DNS after a rename: %s", out)
+	}
+
+	ok(t, "create", "--name", "c5", "--allow-net", "example.com", image, "true")
+	defer k(t, "", "rm", "-f", "c5")
+	if r := k(t, "", "network", "connect", "left", "c5"); r.code == 0 || !strings.Contains(r.err, "--allow-net") {
+		t.Errorf("connected an --allow-net container: %s", r.err)
+	}
+	if _, err := net.LookupHost("example.com"); err == nil {
+		if out := lookup("c1", "example.com"); !strings.Contains(out, "10.90.0.1") || strings.Contains(out, "SERVFAIL") || strings.Count(out, "Address") < 2 {
+			t.Errorf("DNS for the internet: %s", out)
+		}
+	}
+}
+
+func TestOwnNameServerInNetwork(t *testing.T) {
+	setup(t)
+	if _, err := exec.LookPath("pasta"); err != nil {
+		t.Skip("needs pasta")
+	}
+	defer k(t, "", "network", "rm", "dnsnet")
+	defer k(t, "", "rm", "-f", "ns1")
+	ok(t, "network", "create", "dnsnet")
+	ok(t, "run", "-d", "--init", "--name", "ns1", "--network", "dnsnet", image, "nc", "-l", "-p", "53")
+	eventually(t, "a container to listen on port 53", func() bool {
+		return strings.Contains(k(t, "", "exec", "ns1", "cat", "/proc/net/tcp", "/proc/net/tcp6").out, ":0035 ")
+	})
+}

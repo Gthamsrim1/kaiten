@@ -19,6 +19,8 @@ import (
 
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
+	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/klauspost/compress/gzip"
 )
 
@@ -327,5 +329,46 @@ func TestPruneDropsLayerRecordsOfRemovedImages(t *testing.T) {
 	}
 	if _, ok := image.LayerByDiffID(b.DiffID); !ok {
 		t.Error("prune dropped the diff record of a kept image")
+	}
+}
+
+func TestEnsurePlatformKeepsTheNativeTag(t *testing.T) {
+	setup(t)
+	f := newFake(t, "")
+	image1 := func(arch string) string {
+		gz, diff := layerBlob(t, map[string]string{"arch": arch})
+		cfg, _ := json.Marshal(map[string]any{"architecture": arch, "os": "linux", "rootfs": map[string]any{"type": "layers", "diff_ids": []string{diff}}})
+		m, _ := json.Marshal(Manifest{SchemaVersion: 2, MediaType: MediaOCIManifest, Config: Descriptor{Digest: f.addBlob(cfg)},
+			Layers: []Descriptor{{MediaType: MediaOCILayer, Digest: f.addBlob(gz)}}})
+		return f.addManifest(arch, MediaOCIManifest, m)
+	}
+	index, _ := json.Marshal(Manifest{SchemaVersion: 2, MediaType: MediaOCIIndex, Manifests: []Descriptor{
+		{Digest: image1(goruntime.GOARCH), Platform: &Platform{OS: "linux", Architecture: goruntime.GOARCH, Variant: armVariant()}},
+		{Digest: image1("s390x"), Platform: &Platform{OS: "linux", Architecture: "s390x"}}}})
+	f.addManifest("latest", MediaOCIIndex, index)
+	name := f.host() + "/multi"
+	mine, err := Pull(name, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := progress.NewPullView(io.Discard, "x")
+	defer rep.Stop()
+	z := platform.Platform{Arch: "s390x"}
+	other, err := EnsurePlatform(name, "missing", z, rep)
+	if err != nil || other.Architecture != "s390x" {
+		t.Fatalf("%+v %v", other, err)
+	}
+	if now, _ := image.Get(name); now.ID != mine.ID {
+		t.Error("the other platform's image took over the tag")
+	}
+	before := f.layerGets()
+	if again, err := EnsurePlatform(name, "never", z, rep); err != nil || again.ID != other.ID || f.layerGets() != before {
+		t.Errorf("not reused: %v", err)
+	}
+	if _, err := EnsurePlatform(name, "missing", platform.Platform{Arch: "riscv64"}, rep); err == nil || !strings.Contains(err.Error(), "no image for linux/riscv64") {
+		t.Errorf("missing platform: %v", err)
+	}
+	if _, err := EnsurePlatform(name+":s390x", "missing", platform.Platform{Arch: "riscv64"}, rep); err == nil || !strings.Contains(err.Error(), "it is for linux/s390x") {
+		t.Errorf("single-platform image: %v", err)
 	}
 }

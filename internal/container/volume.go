@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 )
 
@@ -38,7 +39,11 @@ func CreateVolume(name string, labels map[string]string) (bool, error) {
 	if err := os.MkdirAll(VolumeDir(name), 0o755); err != nil {
 		return false, err
 	}
-	return true, home.WriteJSON(volumeMeta(name), Volume{Name: name, Created: time.Now(), Labels: labels})
+	if err := home.WriteJSON(volumeMeta(name), Volume{Name: name, Created: time.Now(), Labels: labels}); err != nil {
+		return true, err
+	}
+	events.Record("volume", "create", name, events.With(labels, events.Named(name)))
+	return true, nil
 }
 
 func ReadVolume(name string) (*Volume, error) {

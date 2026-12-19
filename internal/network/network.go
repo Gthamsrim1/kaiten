@@ -16,10 +16,11 @@ import (
 	"time"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 )
 
-const Bridge = "kb0"
+const Pod = "_net"
 
 var (
 	ErrNotFound = errors.New("no such network")
@@ -49,7 +50,15 @@ func validName(name string) bool {
 
 func path(name string) string { return home.Path("networks", name+".json") }
 
-func PodName(name string) string { return "net." + name }
+func LegacyPod(name string) string { return "net." + name }
+
+func Joined(c *container.Container) bool {
+	return c.Config.Pod == Pod || len(c.Config.Networks) == 1 && c.Config.Pod == LegacyPod(c.Config.Networks[0].Network)
+}
+
+func (n *Network) Bridge() string { return fmt.Sprintf("kb%d", n.Subnet) }
+
+func (n *Network) Gateway() string { return fmt.Sprintf("10.90.%d.1", n.Subnet) }
 
 func (n *Network) CIDR() string { return fmt.Sprintf("10.90.%d.0/24", n.Subnet) }
 
@@ -105,7 +114,11 @@ func Create(name string, labels map[string]string) (*Network, error) {
 	id := make([]byte, 32)
 	rand.Read(id)
 	n.ID = hex.EncodeToString(id)
-	return n, home.WriteJSON(path(name), n)
+	if err := home.WriteJSON(path(name), n); err != nil {
+		return nil, err
+	}
+	events.Record("network", "create", n.ID, events.With(labels, events.Named(name)))
+	return n, nil
 }
 
 func Users(name string) []*container.Container {
@@ -113,7 +126,7 @@ func Users(name string) []*container.Container {
 	var out []*container.Container
 	for _, c := range list {
 		for _, a := range c.Config.Networks {
-			if a.Network == name && c.Config.Pod == PodName(name) {
+			if a.Network == name && Joined(c) {
 				out = append(out, c)
 			}
 		}
@@ -122,11 +135,16 @@ func Users(name string) []*container.Container {
 }
 
 func Remove(name string) error {
-	if _, err := Get(name); err != nil {
+	n, err := Get(name)
+	if err != nil {
 		return err
 	}
 	if users := Users(name); len(users) > 0 {
 		return fmt.Errorf("network %s is used by container %s", name, users[0].Name)
 	}
-	return os.Remove(path(name))
+	if err := os.Remove(path(name)); err != nil {
+		return err
+	}
+	events.Record("network", "destroy", n.ID, events.With(n.Labels, events.Named(name)))
+	return nil
 }

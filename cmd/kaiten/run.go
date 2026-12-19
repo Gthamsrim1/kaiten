@@ -18,6 +18,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/lazy"
 	"github.com/Gthamsrim1/kaiten/internal/network"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 	"github.com/Gthamsrim1/kaiten/internal/runtime"
 )
@@ -150,6 +151,9 @@ func (f *runFlags) create(args []string) *container.Container {
 	if err := lazy.Start(img, args[0]); err != nil {
 		fatal(err)
 	}
+	if err := platform.Runnable(img.Architecture); err != nil {
+		fmt.Fprintf(os.Stderr, "kaiten: warning: %s is for linux/%s: %v\n", args[0], img.Architecture, err)
+	}
 	cfg, err := f.config(img, args[0], args[1:])
 	if err != nil {
 		fatal(err)
@@ -265,8 +269,8 @@ func (f *runFlags) config(img *image.Image, ref string, cmd []string) (container
 		cfg.Network = "none"
 	}
 	if n, nerr := network.Get(cfg.Network); nerr == nil {
-		cfg.Pod, cfg.Network = network.PodName(n.Name), "pasta"
-		cfg.Networks = []container.Attachment{{Network: n.Name, Bridge: network.Bridge}}
+		cfg.Pod, cfg.Network = network.Pod, "pasta"
+		cfg.Networks = []container.Attachment{{Network: n.Name}}
 	}
 	if cfg.Network, err = pickNetwork(cfg.Network, len(cfg.Ports) > 0); err != nil {
 		return cfg, err

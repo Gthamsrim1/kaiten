@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"sort"
@@ -64,13 +66,25 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 		Image: svc.Image, ImageID: img.ID, WorkDir: ic.WorkingDir, User: ic.User,
 		Hostname: name, Network: network, Restart: svc.Restart, ReadOnly: svc.ReadOnly,
 		Init: svc.Init, CPUs: svc.CPUs, StopSignal: ic.StopSignal, StopTimeout: 10,
-		Labels: map[string]string{labelProject: s.File.Name, labelService: name},
+		Labels: map[string]string{}, AllowNet: svc.AllowNet,
 	}
-	if network == "pod" {
+	maps.Copy(cfg.Labels, svc.Labels)
+	cfg.Labels[labelProject], cfg.Labels[labelService] = s.File.Name, name
+	delete(cfg.Labels, labelHash)
+	if svc.Hostname != "" {
+		cfg.Hostname = svc.Hostname
+	}
+	switch {
+	case network == "pod":
 		cfg.Pod = s.File.Name
 		if s.networked() {
 			cfg.Network = "pasta"
 		}
+		if len(svc.AllowNet) > 0 {
+			cfg.Network = "none"
+		}
+	case len(svc.AllowNet) > 0:
+		return cfg, errors.New("allow_net needs pasta (apt install passt)")
 	}
 	entrypoint, cmd := ic.Entrypoint, ic.Cmd
 	if len(svc.Entrypoint) > 0 {
@@ -140,23 +154,39 @@ func (s *Stack) config(name string, svc *project.Service, img *image.Image, netw
 			return cfg, err
 		}
 	}
-	if cfg.Network == "pasta" {
+	if cfg.Network == "pasta" || cfg.Network == "none" {
 		if cfg.Networks, err = s.attachments(name); err != nil {
 			return cfg, err
 		}
 		cfg.ExtraHosts = s.networkHosts(name)
 	} else {
 		for other := range s.File.Services {
-			cfg.ExtraHosts = append(cfg.ExtraHosts, other+":127.0.0.1")
+			for _, n := range s.names(other) {
+				cfg.ExtraHosts = append(cfg.ExtraHosts, n+":127.0.0.1")
+			}
 		}
 		sort.Strings(cfg.ExtraHosts)
 	}
 	cfg.ExtraHosts = append(append([]string(nil), svc.ExtraHosts...), cfg.ExtraHosts...)
 
 	data, _ := json.Marshal(cfg)
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(append(data, svc.ContainerName...))
 	cfg.Labels[labelHash] = hex.EncodeToString(sum[:8])
 	return cfg, nil
+}
+
+func (s *Stack) names(service string) []string {
+	if n := s.File.Services[service].ContainerName; n != "" && n != service {
+		return []string{service, n}
+	}
+	return []string{service}
+}
+
+func (s *Stack) containerName(service string) string {
+	if n := s.File.Services[service].ContainerName; n != "" {
+		return n
+	}
+	return s.File.Name + "-" + service
 }
 
 func (s *Stack) wantsHostGateway() bool {

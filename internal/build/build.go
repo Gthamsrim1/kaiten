@@ -19,34 +19,38 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/home"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/progress"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 	"github.com/Gthamsrim1/kaiten/internal/registry"
 )
 
 type Builder struct {
-	Dir     string
-	Recipes map[string]*project.Recipe
-	Tag     func(name string) string
-	Network string
-	Pull    string
-	NoCache bool
-	Target  string
-	Secrets map[string]string
-	SSH     map[string]string
-	Out     io.Writer
-	board   *progress.Board
-	failed  *progress.Row
-	mu      sync.Mutex
-	wg      sync.WaitGroup
-	jobs    map[string]*job
-	abort   chan struct{}
-	aborted bool
+	Dir string
+
+	Platform string
+	Recipes  map[string]*project.Recipe
+	Tag      func(name string) string
+	Network  string
+	Pull     string
+	NoCache  bool
+	Secrets  map[string]string
+	SSH      map[string]string
+	Out      io.Writer
+	board    *progress.Board
+	failed   *progress.Row
+	mu       sync.Mutex
+	wg       sync.WaitGroup
+	jobs     map[string]*job
+	abort    chan struct{}
+	aborted  bool
 }
 
 type state struct {
 	img *image.Image
 	cfg image.Config
+
+	platform platform.Platform
 }
 
 func (b *Builder) Build(name string) (*image.Image, error) {
@@ -113,7 +117,15 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 			total++
 		}
 	}
-	st, err := b.base(r.From, fmt.Sprintf("[%s1/%d] FROM %s", label, total, fromName(r.From)))
+	want := r.Platform
+	if want == "" {
+		want = b.Platform
+	}
+	target, err := platform.Parse(want)
+	if err != nil {
+		return nil, err
+	}
+	st, err := b.base(target, r.From, fmt.Sprintf("[%s1/%d] FROM %s", label, total, fromName(r.From)))
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +178,7 @@ func (b *Builder) stage(name string) (*image.Image, error) {
 	}
 
 	finish(st, r)
-	img, err := image.NewLocal(st.img, nil, st.cfg)
+	img, err := image.NewFor(st.platform.Arch, st.img, nil, st.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -248,9 +260,9 @@ func (b *Builder) path(p string) string {
 	return filepath.Join(b.Dir, p)
 }
 
-func (b *Builder) base(from, title string) (*state, error) {
+func (b *Builder) base(target platform.Platform, from, title string) (*state, error) {
 	if from == "scratch" {
-		return &state{}, nil
+		return &state{platform: target}, nil
 	}
 	var img *image.Image
 	var err error
@@ -261,7 +273,7 @@ func (b *Builder) base(from, title string) (*state, error) {
 	} else {
 		row := b.board.Add(title, "")
 		row.Start("")
-		img, err = b.pull(from)
+		img, err = b.pull(from, target)
 		if err != nil {
 			b.fail(row, err)
 		} else {
@@ -273,11 +285,15 @@ func (b *Builder) base(from, title string) (*state, error) {
 	}
 	cfg := img.Config
 	cfg.Env = append([]string(nil), cfg.Env...)
-	return &state{img: img, cfg: cfg}, nil
+	return &state{img: img, cfg: cfg, platform: target}, nil
 }
 
-func (b *Builder) pull(ref string) (*image.Image, error) {
-	img, _, err := b.once("pull:"+ref, func() (*image.Image, bool, error) {
+func (b *Builder) pull(ref string, p platform.Platform) (*image.Image, error) {
+	img, _, err := b.once("pull:"+ref+" "+p.String(), func() (*image.Image, bool, error) {
+		if !p.Native() {
+			img, err := registry.EnsurePlatform(ref, b.Pull, p, progress.NestedPull(b.board))
+			return img, false, err
+		}
 		img, err := registry.EnsureWith(ref, b.Pull, progress.NestedPull(b.board))
 		return img, false, err
 	})
@@ -329,7 +345,7 @@ func (st *state) layers() int {
 
 func (st *state) commitLayer(entries []layer.Entry) (bool, error) {
 	existed := image.HasLayer(image.LayerDigest(entries))
-	img, err := image.NewLocal(st.img, [][]layer.Entry{entries}, st.cfg)
+	img, err := image.NewFor(st.platform.Arch, st.img, [][]layer.Entry{entries}, st.cfg)
 	if err != nil {
 		return false, err
 	}

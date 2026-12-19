@@ -39,6 +39,13 @@ func Main(id string) error {
 	cfg := c.Config
 	rootfs := container.Dir(id, "rootfs")
 
+	if cfg.Pod != "" && cfg.OwnNetwork() {
+		for _, f := range []string{"/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/ipv6/conf/all/forwarding"} {
+			if err := os.WriteFile(f, []byte("0"), 0); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("turn off forwarding: %w", err)
+			}
+		}
+	}
 	if err := mountKernelFS(rootfs, cfg.Network != "host", cfg.Privileged, cfg.Sysctls); err != nil {
 		return err
 	}

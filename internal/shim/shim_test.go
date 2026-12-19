@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/Gthamsrim1/kaiten/internal/container"
+	"github.com/Gthamsrim1/kaiten/internal/nameserver"
 	"github.com/Gthamsrim1/kaiten/internal/nstest"
-	"github.com/Gthamsrim1/kaiten/internal/runtime"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,7 +48,7 @@ func TestResolvConf(t *testing.T) {
 	os.WriteFile(host, []byte("# generated\nnameserver 127.0.0.53\nnameserver 10.0.0.1\nsearch lan\noptions edns0\n"), 0o644)
 
 	pasta := resolvConf(&container.Container{Config: container.Config{Network: "pasta"}}, host)
-	if !strings.Contains(pasta, "nameserver "+runtime.DNSForward+"\n") || strings.Contains(pasta, "127.0.0.53") {
+	if !strings.Contains(pasta, "nameserver "+nameserver.Forward+"\n") || strings.Contains(pasta, "127.0.0.53") {
 		t.Errorf("loopback resolver not forwarded:\n%s", pasta)
 	}
 	if !strings.Contains(pasta, "nameserver 10.0.0.1") || !strings.Contains(pasta, "search lan") || !strings.Contains(pasta, "options edns0") {

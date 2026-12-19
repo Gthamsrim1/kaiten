@@ -39,6 +39,10 @@ func SaveLayer(entries []layer.Entry) (string, error) {
 }
 
 func NewLocal(base *Image, layers [][]layer.Entry, cfg Config) (*Image, error) {
+	return NewFor(goruntime.GOARCH, base, layers, cfg)
+}
+
+func NewFor(arch string, base *Image, layers [][]layer.Entry, cfg Config) (*Image, error) {
 	var digests []string
 	var size int64
 	if base != nil {
@@ -53,7 +57,6 @@ func NewLocal(base *Image, layers [][]layer.Entry, cfg Config) (*Image, error) {
 		digests = append(digests, d)
 		size += layer.Size(entries)
 	}
-	arch := goruntime.GOARCH
 	if base != nil {
 		arch = base.Architecture
 	}
@@ -63,10 +66,15 @@ func NewLocal(base *Image, layers [][]layer.Entry, cfg Config) (*Image, error) {
 func FromLayers(digests []string, size int64, arch string, cfg Config) (*Image, error) {
 	img := &Image{Created: time.Now().UTC(), Architecture: arch, OS: "linux", Config: cfg,
 		Layers: digests, Size: size}
+	foreign := arch
+	if arch == goruntime.GOARCH {
+		foreign = ""
+	}
 	id, err := json.Marshal(struct {
-		Layers []string
-		Config Config
-	}{img.Layers, cfg})
+		Layers       []string
+		Config       Config
+		Architecture string `json:",omitempty"`
+	}{img.Layers, cfg, foreign})
 	if err != nil {
 		return nil, err
 	}

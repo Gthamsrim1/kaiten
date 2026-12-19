@@ -145,3 +145,32 @@ func TestCredentialsFileStaysPrivate(t *testing.T) {
 		t.Error("logout dropped another registry's credentials")
 	}
 }
+
+func TestPullStopsAtTheImageLimits(t *testing.T) {
+	setup(t)
+	f := newFake(t, "")
+	files := map[string]string{"a": noise(1, 40<<10), "b": noise(2, 40<<10), "c": noise(3, 40<<10)}
+	publish(t, f, "app", "plain", files)
+	publishChunked(t, f, "chunked", files, nil)
+	t.Setenv("KAITEN_MAX_IMAGE_FILES", "2")
+	for _, tag := range []string{"plain", "chunked"} {
+		for _, lazy := range []bool{false, true} {
+			if _, err := pull(f.host()+"/app:"+tag, io.Discard, lazy); err == nil || !strings.Contains(err.Error(), "more than 2 files") {
+				t.Errorf("%s, lazy %v: %v", tag, lazy, err)
+			}
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.Getenv("KAITEN_ROOT"), "objects", "*", ".tmp-*")); len(left) > 0 {
+		t.Errorf("refused pulls left %d temporary files", len(left))
+	}
+	t.Setenv("KAITEN_MAX_IMAGE_FILES", "3")
+	for _, tag := range []string{"plain", "chunked"} {
+		if _, err := Pull(f.host()+"/app:"+tag, io.Discard); err != nil {
+			t.Errorf("%s at the limit: %v", tag, err)
+		}
+	}
+	t.Setenv("KAITEN_MAX_IMAGE_FILES", "2")
+	if _, err := Pull(f.host()+"/app:plain", io.Discard); err != nil {
+		t.Errorf("an image that is already stored: %v", err)
+	}
+}

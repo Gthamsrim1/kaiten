@@ -22,6 +22,7 @@ import (
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/layer"
 	"github.com/Gthamsrim1/kaiten/internal/passwd"
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 )
 
 func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, error) {
@@ -58,7 +59,7 @@ func (b *Builder) copy(st *state, spec string, ctx string, add bool) (bool, erro
 	var entries []layer.Entry
 	var err error
 	if from != "" {
-		src, err := b.source(from)
+		src, err := b.source(from, st.platform)
 		if err != nil {
 			return false, err
 		}
@@ -116,17 +117,19 @@ func applyMode(entries []layer.Entry, mode *uint32) {
 	}
 }
 
-func (b *Builder) source(from string) (*image.Image, error) {
+func (b *Builder) source(from string, p platform.Platform) (*image.Image, error) {
 	if b.recipe(from) != nil {
 		return b.nested(from)
 	}
-	return b.pull(from)
+	return b.pull(from, p)
 }
 
 func copyKey(st *state, spec, source string) string {
 	var parent string
 	if st.img != nil {
 		parent = st.img.ID
+	} else if !st.platform.Native() {
+		parent = st.platform.String()
 	}
 	data, _ := json.Marshal([]any{"copy", parent, source, spec, st.cfg})
 	sum := sha256.Sum256(data)

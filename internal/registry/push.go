@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/Gthamsrim1/kaiten/internal/cas"
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/image"
 	"github.com/Gthamsrim1/kaiten/internal/zstdchunked"
 )
@@ -90,6 +91,7 @@ func PushAs(img *image.Image, name string, chunked bool, out io.Writer) error {
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return httpError(resp, "push manifest")
 	}
+	events.Record("image", "push", img.ID, events.Named(ref.Name()))
 	fmt.Fprintf(out, "%s: digest: %s size: %d\n", ref.Reference(), digestOf(body), len(body))
 	return nil
 }

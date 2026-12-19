@@ -11,8 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
+
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 )
 
 func TestDockerfileMountsAndInstructions(t *testing.T) {
@@ -71,5 +74,42 @@ CMD ["sh", "-c", "cat /secret-length /bound /optional /opt/pkg/readme /fetched.t
 	}
 	if r := k(t, "", "build", "--platform", "linux/s390x", "-t", "e2emounts:3", dir); r.code == 0 {
 		t.Error("a foreign --platform was accepted")
+	}
+}
+
+func TestBuildForAnotherPlatform(t *testing.T) {
+	setup(t)
+	arch := "s390x"
+	if goruntime.GOARCH == arch {
+		arch = "arm64"
+	}
+	dir := t.TempDir()
+	write := func(text string) { os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(text), 0o644) }
+	arches := func(tag string) string {
+		return strings.TrimSpace(ok(t, "inspect", "--format", "{{.Architecture}}", tag))
+	}
+	write("FROM --platform=$BUILDPLATFORM " + image + " AS build\nARG TARGETARCH\nRUN echo for-$TARGETARCH > /out\nFROM scratch\nCOPY --from=build /out /out\n")
+	ok(t, "build", "--platform", "linux/"+arch, "-t", "e2e-foreign", dir)
+	ok(t, "build", "-t", "e2e-native", dir)
+	if a, b := arches("e2e-foreign"), arches("e2e-native"); a != arch || b != goruntime.GOARCH {
+		t.Errorf("architectures %q and %q", a, b)
+	}
+	write("FROM scratch\nCOPY Dockerfile /same\n")
+	ok(t, "build", "--platform", "linux/"+arch, "-t", "e2e-same1", dir)
+	ok(t, "build", "-t", "e2e-same2", dir)
+	if a, b := arches("e2e-same1"), arches("e2e-same2"); a != arch || b != goruntime.GOARCH {
+		t.Errorf("identical files: architectures %q and %q", a, b)
+	}
+	write("FROM --platform=linux/" + arch + " e2e-foreign\nCOPY Dockerfile /d\n")
+	ok(t, "build", "-t", "e2e-from", dir)
+	if a := arches("e2e-from"); a != arch {
+		t.Errorf("FROM a local image for %s gave %q", arch, a)
+	}
+	if platform.Runnable(arch) == nil {
+		return
+	}
+	write("FROM e2e-foreign\nRUN true\n")
+	if r := k(t, "", "build", "--platform", "linux/"+arch, dir); r.code == 0 || !strings.Contains(r.err, "install QEMU") {
+		t.Errorf("RUN without an emulator: %d %s", r.code, r.err)
 	}
 }

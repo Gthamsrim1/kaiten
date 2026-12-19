@@ -55,6 +55,24 @@ func (f *File) secrets(service string, refs []secretRef, defined map[string]comp
 	return out, nil
 }
 
+type labels map[string]string
+
+func (l *labels) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.MappingNode {
+		return n.Decode((*map[string]string)(l))
+	}
+	var list []string
+	if err := n.Decode(&list); err != nil {
+		return err
+	}
+	*l = labels{}
+	for _, item := range list {
+		k, v, _ := strings.Cut(item, "=")
+		(*l)[k] = v
+	}
+	return nil
+}
+
 type Hosts []string
 
 func (h *Hosts) UnmarshalYAML(n *yaml.Node) error {

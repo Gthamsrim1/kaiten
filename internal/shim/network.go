@@ -5,18 +5,19 @@
 package shim
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Gthamsrim1/kaiten/internal/allownet"
 	"github.com/Gthamsrim1/kaiten/internal/container"
 	"github.com/Gthamsrim1/kaiten/internal/fsutil"
-	"github.com/Gthamsrim1/kaiten/internal/runtime"
+	"github.com/Gthamsrim1/kaiten/internal/nameserver"
+	"github.com/Gthamsrim1/kaiten/internal/network"
 )
 
 func writeEtcFiles(c *container.Container, rootfs string) error {
@@ -68,43 +69,37 @@ func writeEtcFiles(c *container.Container, rootfs string) error {
 	return nil
 }
 
-func resolvConf(c *container.Container, hostFile string) string {
-	var servers, rest []string
-	if f, err := os.Open(hostFile); err == nil {
-		s := bufio.NewScanner(f)
-		for s.Scan() {
-			line := strings.TrimSpace(s.Text())
-			if addr, ok := strings.CutPrefix(line, "nameserver"); ok {
-				addr = strings.TrimSpace(addr)
-				if c.Config.Network != "host" && net.ParseIP(addr).IsLoopback() {
-					addr = runtime.DNSForward
-				}
-				servers = append(servers, addr)
-			} else if strings.HasPrefix(line, "search") || strings.HasPrefix(line, "options") {
-				rest = append(rest, line)
-			}
-		}
-		f.Close()
-	}
-	if len(c.Config.DNS) > 0 {
-		servers = c.Config.DNS
-	}
-	if len(servers) == 0 {
-		servers = []string{"8.8.8.8", "1.1.1.1"}
-	}
+func WriteResolvConf(c *container.Container) error {
+	return os.WriteFile(container.Dir(c.ID, "resolv.conf"), []byte(resolvConf(c, "/etc/resolv.conf")), 0o644)
+}
 
+func resolvConf(c *container.Container, hostFile string) string {
+	data, _ := os.ReadFile(hostFile)
+	var servers []string
 	var b strings.Builder
-	seen := map[string]bool{}
-	for _, s := range servers {
-		if !seen[s] {
-			seen[s] = true
-			b.WriteString("nameserver " + s + "\n")
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if addr, ok := strings.CutPrefix(line, "nameserver"); ok && c.Config.Network == "host" {
+			servers = append(servers, strings.TrimSpace(addr))
+		} else if strings.HasPrefix(line, "search") || strings.HasPrefix(line, "options") {
+			b.WriteString(line + "\n")
 		}
 	}
-	for _, l := range rest {
-		b.WriteString(l + "\n")
+	if len(servers) == 0 || len(c.Config.DNS) > 0 {
+		servers = nameserver.Upstream(c.Config.DNS, hostFile)
 	}
-	return b.String()
+	if network.Joined(c) && len(c.Config.Networks) > 0 {
+		if n, err := network.Get(c.Config.Networks[0].Network); err == nil {
+			servers = []string{n.Gateway()}
+		}
+	}
+	var out strings.Builder
+	for i, s := range servers {
+		if !slices.Contains(servers[:i], s) {
+			out.WriteString("nameserver " + s + "\n")
+		}
+	}
+	return out.String() + b.String()
 }
 
 func hostIP() string {
@@ -136,6 +131,6 @@ func hostGateway(network string) string {
 func resolveThroughPasta() {
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var d net.Dialer
-		return d.DialContext(ctx, network, net.JoinHostPort(runtime.DNSForward, "53"))
+		return d.DialContext(ctx, network, net.JoinHostPort(nameserver.Forward, "53"))
 	}}
 }

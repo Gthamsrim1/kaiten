@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -78,4 +80,33 @@ func TestAllowNetReaches(t *testing.T) {
 	fetch()
 	ok(t, "restart", "an2")
 	fetch()
+}
+
+func TestAllowNetInProject(t *testing.T) {
+	setup(t)
+	if _, err := exec.LookPath("pasta"); err != nil {
+		t.Skip("needs pasta")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "kaiten.yml"), []byte("name: e2ean\nservices:\n"+
+		"  db:\n    image: "+image+"\n    init: true\n    command: [sh, -c, 'while true; do nc -l -p 80 -e echo from-db; done']\n"+
+		"  agent:\n    image: "+image+"\n    init: true\n    allow_net: [example.com]\n    cap_add: [NET_ADMIN]\n    command: [sleep, '600']\n"), 0o644)
+	if r := inDir(t, dir, "up", "-d"); r.code != 0 {
+		t.Fatalf("up: %s %s", r.out, r.err)
+	}
+	defer inDir(t, dir, "down")
+	eventually(t, "the agent to reach db", func() bool {
+		return strings.Contains(k(t, "", "exec", "e2ean-agent", "sh", "-c", "nc -w1 db 80 </dev/null").out, "from-db")
+	})
+	if out := ok(t, "exec", "e2ean-agent", "sh", "-c", "tail -n +2 /proc/net/route | cut -f2"); strings.Contains(out, "00000000") {
+		t.Errorf("the agent has a default route: %q", out)
+	}
+	fwd := "cat /proc/sys/net/ipv4/ip_forward"
+	if out := ok(t, "exec", "e2ean-db", "sh", "-c", fwd); strings.TrimSpace(out) != "0" {
+		t.Errorf("db forwards packets: %q", out)
+	}
+	script := "ip route add default via $(grep -w db /etc/hosts | cut -f1); wget -T 4 -qO- http://1.1.1.1 && echo escaped"
+	if r := k(t, "", "exec", "e2ean-agent", "sh", "-c", script); strings.Contains(r.out, "escaped") {
+		t.Error("the agent reached the internet through db")
+	}
 }

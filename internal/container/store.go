@@ -81,7 +81,11 @@ func New(name string, cfg Config) (*Container, error) {
 	if err := Save(c); err != nil {
 		return nil, err
 	}
-	return c, SaveState(c.ID, c.State)
+	if err := SaveState(c.ID, c.State); err != nil {
+		return nil, err
+	}
+	c.Event("create")
+	return c, nil
 }
 
 func Save(c *Container) error { return home.WriteJSON(Dir(c.ID, "config.json"), c) }
@@ -134,8 +138,13 @@ func Rename(id, name string) error {
 	if err != nil {
 		return err
 	}
+	old := c.Name
 	c.Name = name
-	return Save(c)
+	if err := Save(c); err != nil {
+		return err
+	}
+	c.Event("rename", "oldName", old)
+	return nil
 }
 
 func WithLock(fn func() error) error {

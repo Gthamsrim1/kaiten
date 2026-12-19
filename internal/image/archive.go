@@ -106,11 +106,19 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 	}
 	defer unlock()
 
+	budget, err := NewBudget()
+	if err != nil {
+		return nil, err
+	}
 	small := map[string][]byte{}
+	held := 0
 
 	if err := eachMember(f, func(name string, size int64, r io.Reader) error {
 		if strings.HasSuffix(name, ".json") || size <= 1<<20 {
 			data, err := io.ReadAll(io.LimitReader(r, 16<<20))
+			if held += len(name) + len(data); held > 256<<20 {
+				return errors.New("archive has more than 256 MB of small files")
+			}
 			small[name] = data
 			return err
 		}
@@ -162,7 +170,14 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 	sizes := map[string]int64{}
 	for member, diffID := range diffOf {
 		if d, ok := LayerByDiffID(diffID); ok {
-			stored[member] = d
+			entries, err := layer.Load(LayerPath(d))
+			if err == nil {
+				err = budget.AddEntries(entries)
+			}
+			if err != nil {
+				return nil, err
+			}
+			stored[member], sizes[member] = d, layer.Size(entries)
 		}
 	}
 	if err := eachMember(f, func(name string, _ int64, r io.Reader) error {
@@ -175,7 +190,7 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		}
 		h := sha256.New()
 		content := io.TeeReader(plain, h)
-		entries, err := layer.FromTar(content, st)
+		entries, err := layer.FromTar(content, st, budget)
 		if err == nil {
 			_, err = io.Copy(io.Discard, content)
 		}
@@ -190,6 +205,7 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 		RememberDiffID(diffOf[name], d)
 		return err
 	}); err != nil {
+		st.Discard()
 		return nil, err
 	}
 	st.Sync()
@@ -203,13 +219,6 @@ func LoadArchive(f *os.File) ([]*Image, error) {
 			d := stored[l]
 			if d == "" {
 				return nil, fmt.Errorf("layer %s missing from archive", l)
-			}
-			if _, ok := sizes[l]; !ok {
-				entries, err := layer.Load(LayerPath(d))
-				if err != nil {
-					return nil, err
-				}
-				sizes[l] = layer.Size(entries)
 			}
 			digests = append(digests, d)
 			size += sizes[l]

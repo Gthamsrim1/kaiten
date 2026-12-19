@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gthamsrim1/kaiten/internal/platform"
 	"github.com/Gthamsrim1/kaiten/internal/project"
 )
 
@@ -37,7 +38,7 @@ func TestParseDockerfile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "Dockerfile")
 	os.WriteFile(p, []byte(dockerfile), 0o644)
 
-	stages, err := ParseDockerfile(p, map[string]string{"GO": "1.24"}, "@x/")
+	stages, err := ParseDockerfile(p, map[string]string{"GO": "1.24"}, "@x/", native)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ HEALTHCHECK NONE
 ARG TARGETARCH
 RUN echo $TARGETARCH
 `), 0o644)
-	stages, err := ParseDockerfile(path, nil, "")
+	stages, err := ParseDockerfile(path, nil, "", native)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +121,28 @@ RUN echo $TARGETARCH
 	if !a.Steps[2].Add || b.Health.Test[0] != "NONE" || b.Steps[0].Shell[0] != "/bin/zsh" || b.Steps[0].Run != "echo "+goruntime.GOARCH {
 		t.Errorf("second stage %+v %+v", b.Steps, a.Steps[2])
 	}
-	os.WriteFile(path, []byte("FROM --platform=linux/s390x alpine\n"), 0o644)
-	if _, err := ParseDockerfile(path, nil, ""); err == nil || goruntime.GOARCH == "s390x" {
-		t.Errorf("foreign platform accepted: %v", err)
+}
+
+var native = platform.Platform{Arch: goruntime.GOARCH}
+
+func TestDockerfilePlatforms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Dockerfile")
+	os.WriteFile(path, []byte("FROM --platform=$BUILDPLATFORM golang AS build\nARG TARGETARCH\nARG TARGETVARIANT\nRUN make $TARGETARCH$TARGETVARIANT\n"+
+		"FROM build AS test\nFROM --platform=linux/s390x alpine AS other\nFROM alpine\n"), 0o644)
+	stages, err := ParseDockerfile(path, nil, "", platform.Platform{Arch: "arm", Variant: "v7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range stages {
+		got = append(got, s.Recipe.Platform)
+	}
+	if !reflect.DeepEqual(got, []string{native.String(), native.String(), "linux/s390x", ""}) || stages[0].Recipe.Steps[0].Run != "make armv7" {
+		t.Errorf("platforms %q, run %q", got, stages[0].Recipe.Steps[0].Run)
+	}
+	os.WriteFile(path, []byte("FROM --platform=windows/amd64 x\n"), 0o644)
+	if _, err := ParseDockerfile(path, nil, "", native); err == nil {
+		t.Error("windows accepted")
 	}
 }
 

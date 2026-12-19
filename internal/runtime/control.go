@@ -47,6 +47,9 @@ func Kill(c *container.Container, sig syscall.Signal) error {
 		markStopped(c)
 	}
 	err := signalPid1(c, sig)
+	if err == nil {
+		c.Event("kill", "signal", strconv.Itoa(int(sig)))
+	}
 	if sig == syscall.SIGKILL {
 		KillAll(c)
 	}
@@ -64,6 +67,7 @@ func Stop(c *container.Container, timeout time.Duration) error {
 	if err := signalPid1(c, ParseSignal(c.Config.StopSignal)); err != nil {
 		return err
 	}
+	defer c.Event("stop")
 	if timeout > 0 && Wait(c, timeout) {
 		return nil
 	}
@@ -93,7 +97,11 @@ func freeze(c *container.Container, v string, status container.Status) error {
 		return err
 	}
 	c.State.Status = status
-	return container.SaveState(c.ID, c.State)
+	if err := container.SaveState(c.ID, c.State); err != nil {
+		return err
+	}
+	c.Event(map[container.Status]string{container.Paused: "pause", container.Running: "unpause"}[status])
+	return nil
 }
 
 func ParseSignal(s string) syscall.Signal {

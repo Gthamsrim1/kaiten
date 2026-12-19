@@ -43,6 +43,9 @@ func (n *Networks) UnmarshalYAML(node *yaml.Node) error {
 func (f *File) Networks() []string {
 	seen := map[string]bool{}
 	for _, s := range f.Services {
+		if len(s.AllowNet) > 0 && len(s.Networks) == 0 {
+			seen["default"] = true
+		}
 		for _, n := range s.Networks {
 			seen[n] = true
 		}

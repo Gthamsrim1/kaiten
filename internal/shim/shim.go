@@ -152,7 +152,9 @@ func run(c *container.Container, full bool, notify func(error)) (int, error) {
 func removeSelf(c *container.Container) {
 	syscall.Unmount(container.Dir(c.ID, "rootfs"), syscall.MNT_DETACH)
 	syscall.Unmount(container.Dir(c.ID, "lower"), syscall.MNT_DETACH)
-	runtime.RemoveTree(container.Dir(c.ID))
+	if runtime.RemoveTree(container.Dir(c.ID)) == nil {
+		c.Event("destroy")
+	}
 }
 
 func runOnce(c *container.Container, rootfs string, attached bool, notify func(error)) (int, error) {
@@ -242,6 +244,7 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	}
 	notify(nil)
 	streams.log.Event("start " + strconv.Itoa(c.State.Restarts+1))
+	c.Event("start")
 	exited := make(chan struct{})
 	defer close(exited)
 	go monitorHealth(*c, exited)
@@ -260,6 +263,10 @@ func runOnce(c *container.Container, rootfs string, attached bool, notify func(e
 	c.State.OOMKilled = runtime.OOMKills() > kills
 	if err == nil {
 		streams.log.Event("exit " + strconv.Itoa(code))
+		if c.State.OOMKilled {
+			c.Event("oom")
+		}
+		c.Event("die", "exitCode", strconv.Itoa(code))
 	}
 	return code, err
 }
@@ -282,7 +289,7 @@ func shouldRestart(c *container.Container, code int) bool {
 		return false
 	}
 	if now, err := container.Load(c.ID); err == nil {
-		c.Config.Restart = now.Config.Restart
+		c.Config.Restart, c.Config.Networks = now.Config.Restart, now.Config.Networks
 	}
 	policy, limit, _ := strings.Cut(c.Config.Restart, ":")
 	switch policy {

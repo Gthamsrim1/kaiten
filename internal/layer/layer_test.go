@@ -34,7 +34,7 @@ func makeLayer(t *testing.T, st *cas.Store, members ...member) []Entry {
 	}
 	tw.Close()
 
-	entries, err := FromTar(&buf, st)
+	entries, err := FromTar(&buf, st, testBudget())
 	if err != nil {
 		t.Fatal(err)
 	}

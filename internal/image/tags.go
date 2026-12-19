@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/Gthamsrim1/kaiten/internal/events"
 	"github.com/Gthamsrim1/kaiten/internal/home"
 )
 
@@ -40,7 +41,11 @@ func Tag(name, id string) error {
 	if err != nil {
 		return err
 	}
-	return updateTags(func(tags map[string]string) { tags[r.Name()] = id })
+	if err := updateTags(func(tags map[string]string) { tags[r.Name()] = id }); err != nil {
+		return err
+	}
+	events.Record("image", "tag", id, events.Named(r.Name()))
+	return nil
 }
 
 func Untag(name string) (string, error) {
@@ -55,6 +60,9 @@ func Untag(name string) (string, error) {
 	})
 	if err == nil && id == "" {
 		err = ErrNotFound
+	}
+	if err == nil {
+		events.Record("image", "untag", id, events.Named(r.Name()))
 	}
 	return id, err
 }
