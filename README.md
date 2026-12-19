@@ -16,6 +16,8 @@ It is built for the development loop and for small machines: rebuilds, `exec`, `
 
 > **Project Status:** Beta (v0.9.0)
 
+![Kaiten demo](docs/demo.gif)
+
 ```bash
 kaiten run -d --name web -p 8080:80 nginx:alpine
 kaiten exec -it web sh
